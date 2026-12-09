@@ -1,0 +1,146 @@
+# Architecture
+
+mjrt turns MuJoCo into a QNX service. One `mjrt` process runs per scene. Controllers are separate
+processes that exchange one message with it per physics tick. Everything else (the shell, the web
+viewer, SLM) works through the `/dev/mujoco` resource manager.
+
+## Processes
+
+| Process | Runs as | Scheduling | Threads | Role |
+|---|---|---|---|---|
+| `mjrt -n quadruped`, `mjrt -n cartpole` | root (`mjrt_t`) | physics thread `SCHED_FIFO` 40, pinned to CPU 1; resource-manager threads at their clients' priority | physics + a pool of 2–8 resmgr threads | Steps MuJoCo, owns `/dev/mujoco/<scene>` |
+| `ctl_quadruped` | `user1` (`ctl_t`, then the run type) | `SCHED_FIFO` 35, CPU 1 | 1 | Stance controller; links MuJoCo for its own model of the robot |
+| `ctl_policy` | `user1` (`ctl_t`, then the run type) | `SCHED_FIFO` 35, CPU 1 | 1 | Neural swing-up policy in plain C |
+| `mjweb` | `qnxuser` (`mjweb_t`) | normal priority | 1 (`poll()` loop) | Serves the viewer, `/api`, Server-Sent Events |
+| `slm -n /dev/slm-mjrt` | root | — | — | Start order, supervision, restarts |
+
+All of them are started by a separate SLM instance ([`qnx/slm-mjrt.xml`](../qnx/slm-mjrt.xml),
+[`qnx/mjrt-start.sh`](../qnx/mjrt-start.sh)), so the system's own startup is never touched.
+
+## One physics tick
+
+The physics thread blocks in `MsgReceivePulse()` on a private channel. A `timer_create()` timer on
+`CLOCK_MONOTONIC` sends it a pulse every period (2 ms: the model's timestep). Each pulse runs
+`tick()` in [`mjrt/physics.c`](../mjrt/physics.c), holding the state lock:
+
+1. **Command or safe action.** If the controller delivered a valid command since the last tick,
+   it goes into `d->ctrl`. Otherwise the tick counts as missed and the last command stays. After
+   more than `-M` (3) missed ticks in a row, after a rejected command, or with no controller
+   connected, mjrt writes the scene's **safe action** instead: joint damping for the quadruped, a
+   cart brake for the cart-pole. Every transition into or out of safe action is an event.
+2. **Watchdog.** A controller that has sent nothing for `-W` (250) ms is killed with `SIGKILL`;
+   SLM restarts it.
+3. **Pushes.** Forces requested through `push/<body>` are applied to `d->xfrc_applied` for their
+   duration.
+4. **`mj_step()`.** MuJoCo advances the model by one timestep. It works in the `mjData` arena
+   allocated at startup, so stepping does not call `malloc()`.
+5. **Publish.** `qpos`, `qvel`, `ctrl`, sensors and body poses are copied into a snapshot. Readers
+   (the shell, mjweb) only ever see snapshots, copied under the lock.
+6. **Release the controller.** If a controller is waiting, it gets `MsgReply()` with the new
+   state.
+7. **Our own statistics.** `ClockCycles()` gives the tick's own duration, overruns (a tick longer
+   than the period), and a histogram of how far each pulse arrived from its ideal time.
+
+Tracelogger user events mark each stage (`MJRT_TR_TICK_BEGIN`, `STEP_DONE`, `REPLY`, `TICK_END`;
+[`mjrt/mjrt_trace.h`](../mjrt/mjrt_trace.h)), so a `tracelogger` capture shows the loop in the
+QNX System Profiler next to the kernel's own events.
+
+## The controller protocol: deferred reply
+
+```
+controller                               mjrt
+----------                               ----
+open("/dev/mujoco/quadruped/ctl")  --->  resmgr thread: the caller becomes the scene's controller
+MsgSend(STEP, no command)          --->  resmgr thread stores the rcvid, returns _RESMGR_NOREPLY
+  (reply-blocked)                        ... physics thread, next pulse: mj_step()
+                                   <---  MsgReply(rcvid, state k)
+compute command k
+MsgSend(STEP, command k)           --->  resmgr thread checks it (size, finite), stores it and the rcvid
+  (reply-blocked)                        ... next pulse: apply command k, mj_step()
+                                   <---  MsgReply(rcvid, state k+1)
+```
+
+The message layouts are in [`mjrt/mjrt_proto.h`](../mjrt/mjrt_proto.h): a request carries up to 32
+commands and an optional note for mjrt's event log; a reply carries the tick, simulation time,
+status bits, a one-shot fault request, `qpos`, `qvel` and sensor data.
+
+Why this shape:
+
+- **The controller is clocked by the physics.** It cannot run ahead or fall behind: it computes
+  exactly once per tick, right after the step it needs.
+- **Priorities follow the work.** The message arrives at a resmgr thread, which QNX runs at the
+  sending controller's priority. The physics thread replies at its own.
+- **mjrt never waits for a controller.** The physics thread only *replies*; it never blocks on a
+  client. A slow controller just misses ticks.
+- **Unblocking is safe.** If a controller is interrupted while reply-blocked (a signal, a timeout),
+  the resource manager's unblock handler clears the stored rcvid and answers `EINTR`, so the
+  physics thread never replies to a stale rcvid.
+- **One controller per scene, one outstanding message.** A second `open()` of `ctl` gets `EBUSY`,
+  and so does a second message before the reply.
+
+The state lock is a `PTHREAD_PRIO_INHERIT` mutex. When a low-priority reader such as mjweb holds it
+to copy a snapshot, it runs at the physics thread's priority until it lets go.
+
+## `/dev/mujoco/<scene>`
+
+| Node | Mode | Contents |
+|---|---|---|
+| `info` | r | Model sizes, rate, priorities, MuJoCo version |
+| `model.json` | r | Geometry for the viewer, generated from `mjModel` at startup |
+| `state` | r | Everything the viewer needs for one frame (JSON) |
+| `qpos`, `qvel`, `ctrl`, `sensordata` | r | One line of numbers each |
+| `stats` | r | Our loop's statistics: tick time, overruns, pulse timing histogram, missed and rejected commands, safe action, watchdog kills, restarts |
+| `events` | r | The event log (also in `slog2info`) |
+| `bodies` | r | Body names, for `push/` |
+| `cmd` | w | `reset [key]`, `pause`, `resume`, `safe on/off`, `stats reset`, `fault kill/hang/nan/crash/escape/clear` |
+| `push/<body>` | w | `fx fy fz [ms]`: a force on that body, 100 ms by default |
+| `ctl` | rw | The controller connection: open read/write, then `MsgSend()` |
+
+The nodes are attached with `secpol_resmgr_attach()`, so a security policy can set their
+permissions. Without a policy mjrt falls back to `resmgr_attach()`.
+
+## Faults and recovery
+
+| Fault | Injected by | What happens |
+|---|---|---|
+| Push | Click in the viewer, or `push/<body>` | The controller rejects the disturbance; strong pushes topple the robot |
+| Kill | `fault kill`: mjrt sends `SIGKILL` | Safe action on the next tick; SLM restarts the controller; it waits 1.5 s for the robot to settle, then takes over from where the robot is |
+| Hang | `fault hang`: the controller spins forever | Missed ticks → safe action; after 250 ms the watchdog kills it; SLM restarts it |
+| NaN | `fault nan`: the controller sends NaN for 0.5 s | Every command is rejected → safe action; control resumes with the first valid command |
+| Crash | `fault crash`: the controller raises `SIGSEGV` | Like kill: safe action, SLM restart |
+| Escape | `fault escape` | The controller tries to read files and reach the network, and reports what was allowed ([`SECURITY.md`](SECURITY.md)) |
+
+Fault requests reach the controller in its next reply, so they hit it mid-loop, just as real bugs
+would.
+
+## The controllers
+
+- **Quadruped** ([`controllers/ctl_quadruped.c`](../controllers/ctl_quadruped.c)): keeps its own
+  `mjModel`/`mjData` copy of the robot. Each tick it loads the measured `qpos`/`qvel` and
+  evaluates the dynamics with MuJoCo, then computes feed-forward torques: the bias forces
+  (`qfrc_bias`: gravity and Coriolis), minus `Jᵀ f` for each stance foot carrying its share of the
+  weight. PD feedback tracks a posture ramped from wherever the robot is to standing, so the
+  robot gets up smoothly after start-up, resets and safe stops.
+- **Cart-pole** ([`controllers/ctl_policy.c`](../controllers/ctl_policy.c)): a small tanh network
+  whose weights are compiled in ([`controllers/policy_weights.h`](../controllers/policy_weights.h)),
+  trained on a laptop with the cross-entropy method in MuJoCo's Python bindings
+  ([`host/train_policy.py`](../host/train_policy.py)).
+- **Shared code** ([`controllers/ctl_common.c`](../controllers/ctl_common.c)): real-time setup,
+  waiting for the robot to settle, the protocol, the lockdown, fault handling, compute-time
+  statistics.
+
+Both controllers are tested without QNX: [`tests/loopback`](../tests/loopback) compiles their
+unchanged sources against an in-process MuJoCo, and [`tests/test_loopback.py`](../tests/test_loopback.py)
+compares them with the Python references.
+
+## mjweb and the viewer
+
+`mjweb` ([`mjweb/mjweb.c`](../mjweb/mjweb.c)) is one thread around `poll()`, with plain POSIX
+file I/O on `/dev/mujoco`. It serves the viewer's files, maps `/api/s/<scene>/<file>` to the
+nodes above, and streams `state` as Server-Sent Events at the rate each browser asks for (the
+viewer asks for 60 Hz). It runs at normal priority: the physics never waits for it, and a slow
+browser only drops frames.
+
+The viewer ([`web/`](../web)) builds the 3D scene from `model.json` with three.js. You can click
+a body to push it, press fault buttons, and watch our loop's timing histogram and the event log
+update live. Each controller also reports its compute time to the event log every 5 s.

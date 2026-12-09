@@ -1,0 +1,425 @@
+// The 3D view: the robot built from mjrt's model.json and posed from each streamed state.
+// Drag a body to push it (the force goes to /dev/mujoco/<scene>/push/<body>).
+// Copyright 2026 The mjrt authors. Licensed under the Apache License, Version 2.0.
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import type { Geom, Model, State } from './api';
+import type { SceneMeta } from './scenes';
+
+export type PushHandler = (body: number, force: [number, number, number]) => void;
+
+const FOG = 0x0e1117;
+const ACCENT = 0xff6b1f;
+const SUN_OFFSET = new THREE.Vector3(2.2, -2.8, 5.0);
+const DRAG_FULL_M = 0.5;
+
+function makeGeom(g: Geom): THREE.Mesh | null {
+  const [a, b, c] = g.size;
+  let geo: THREE.BufferGeometry;
+  switch (g.type) {
+    case 'box':
+      geo = new THREE.BoxGeometry(2 * a, 2 * b, 2 * c);
+      break;
+    case 'sphere':
+      geo = new THREE.SphereGeometry(a, 32, 20);
+      break;
+    case 'capsule':                       // MuJoCo: along local z; three.js: along y
+      geo = new THREE.CapsuleGeometry(a, 2 * b, 10, 24);
+      geo.rotateX(Math.PI / 2);
+      break;
+    case 'cylinder':
+      geo = new THREE.CylinderGeometry(a, a, 2 * b, 36);
+      geo.rotateX(Math.PI / 2);
+      break;
+    case 'ellipsoid':
+      geo = new THREE.SphereGeometry(1, 32, 20);
+      geo.scale(a, b, c);
+      break;
+    default:
+      return null;                        // planes become the floor; meshes are not exported
+  }
+  const [r, gr, bl, al] = g.rgba;
+  const mat = new THREE.MeshStandardMaterial({ roughness: 0.5, metalness: 0.08, transparent: al < 0.999, opacity: al });
+  mat.color.setRGB(r, gr, bl, THREE.SRGBColorSpace);
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(g.pos[0], g.pos[1], g.pos[2]);
+  mesh.quaternion.set(g.quat[1], g.quat[2], g.quat[3], g.quat[0]);
+  mesh.castShadow = al > 0.5;
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+/** An invisible, slightly fatter copy of a geom for picking, so thin parts (a pole, a calf)
+ *  are easy to grab. Raycasting ignores visibility, rendering does not. */
+function makeHitProxy(g: Geom): THREE.Mesh | null {
+  const MIN = 0.05;
+  const s = [...g.size];
+  if (g.type === 'box') s.forEach((v, i) => (s[i] = Math.max(v, MIN * 0.7)));
+  else if (g.type === 'capsule' || g.type === 'cylinder' || g.type === 'sphere') s[0] = Math.max(s[0], MIN);
+  else if (g.type === 'ellipsoid') s.forEach((v, i) => (s[i] = Math.max(v, MIN)));
+  const proxy = makeGeom({ ...g, size: s, rgba: [0, 0, 0, 1] });
+  if (proxy) proxy.visible = false;
+  return proxy;
+}
+
+function disposeTree(o: THREE.Object3D) {
+  o.traverse((x) => {
+    const m = x as THREE.Mesh;
+    m.geometry?.dispose();
+    const mat = m.material as THREE.Material | THREE.Material[] | undefined;
+    if (Array.isArray(mat)) mat.forEach((q) => q.dispose());
+    else mat?.dispose();
+  });
+}
+
+export class View3D {
+  private renderer: THREE.WebGLRenderer;
+  private scene = new THREE.Scene();
+  private camera = new THREE.PerspectiveCamera(36, 1, 0.02, 80);
+  private controls: OrbitControls;
+  private sun = new THREE.DirectionalLight(0xffffff, 2.3);
+  private sunTarget = new THREE.Object3D();
+  private root = new THREE.Group();
+  private floor = new THREE.Group();
+  private bodies: THREE.Group[] = [];
+  private bodyMeshes: THREE.Mesh[][] = [];
+  private pickables: THREE.Mesh[] = [];
+  private subtreeMass: number[] = [];
+  private meta?: SceneMeta;
+  private followBody = -1;
+  private hovered = -1;
+  private raycaster = new THREE.Raycaster();
+  private ndc = new THREE.Vector2();
+  private drag?: {
+    body: number; local: THREE.Vector3; plane: THREE.Plane; current: THREE.Vector3;
+    x0: number; y0: number; moved: boolean;
+  };
+  private dragArrow = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 0.1, ACCENT);
+  private flashes: { arrow: THREE.ArrowHelper; t0: number }[] = [];
+  private latest?: State;
+  private appliedTick = -1;
+  private tmp = new THREE.Vector3();
+  private tmp2 = new THREE.Vector3();
+
+  constructor(
+    private canvas: HTMLCanvasElement,
+    private stage: HTMLElement,
+    private dragLabel: HTMLElement,
+    private onPush: PushHandler,
+  ) {
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environmentIntensity = 0.42;
+    this.scene.fog = new THREE.Fog(FOG, 7, 24);
+
+    this.camera.up.set(0, 0, 1);              // MuJoCo is z-up; set before the controls read it
+    this.controls = new OrbitControls(this.camera, canvas);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.08;
+    this.controls.minDistance = 0.35;
+    this.controls.maxDistance = 14;
+    this.controls.maxPolarAngle = Math.PI * 0.495;
+
+    const hemi = new THREE.HemisphereLight(0xcfdcff, 0x16191f, 0.6);
+    hemi.position.set(0, 0, 1);
+    const rim = new THREE.DirectionalLight(0x8fb0ff, 0.8);
+    rim.position.set(-3, 4, 2.5);
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(2048, 2048);
+    const sc = this.sun.shadow.camera;
+    sc.left = -2.6; sc.right = 2.6; sc.top = 2.6; sc.bottom = -2.6; sc.near = 0.5; sc.far = 16;
+    this.sun.shadow.bias = -0.0004;
+    this.sun.shadow.normalBias = 0.02;
+    this.sun.target = this.sunTarget;
+    this.scene.add(hemi, rim, this.sun, this.sunTarget, this.root, this.floor);
+
+    this.dragArrow.visible = false;
+    this.scene.add(this.dragArrow);
+
+    stage.addEventListener('pointerdown', this.onDown, { capture: true });
+    window.addEventListener('pointermove', this.onMove);
+    window.addEventListener('pointerup', this.onUp);
+    window.addEventListener('pointercancel', this.onUp);
+    new ResizeObserver(() => this.resize()).observe(stage);
+    this.resize();
+    requestAnimationFrame(this.frame);
+  }
+
+  load(model: Model, meta: SceneMeta) {
+    disposeTree(this.root);
+    this.root.clear();
+    this.meta = meta;
+    this.hovered = -1;
+    this.drag = undefined;
+    this.latest = undefined;
+    this.appliedTick = -1;
+    this.pickables = [];
+    this.bodies = model.bodies.map((b) => {
+      const g = new THREE.Group();
+      g.name = b.name;
+      this.root.add(g);
+      return g;
+    });
+    this.bodyMeshes = model.bodies.map(() => []);
+
+    // mass of each body plus everything attached below it: sets how hard a push is
+    this.subtreeMass = model.bodies.map((b) => b.mass);
+    for (let i = model.bodies.length - 1; i > 0; i--) {
+      this.subtreeMass[model.bodies[i].parent] += this.subtreeMass[i];
+    }
+
+    let floorZ = 0;
+    for (const g of model.geoms) {
+      if (g.group > 2) continue;              // MuJoCo shows groups 0-2 by default
+      if (g.type === 'plane') {
+        floorZ = g.pos[2];
+        continue;
+      }
+      const mesh = makeGeom(g);
+      if (!mesh) continue;
+      this.bodies[g.body].add(mesh);
+      this.bodyMeshes[g.body].push(mesh);
+      const proxy = g.body > 0 ? makeHitProxy(g) : null;
+      if (proxy) {
+        proxy.userData.body = g.body;
+        this.bodies[g.body].add(proxy);
+        this.pickables.push(proxy);
+      }
+    }
+    this.buildFloor(floorZ);
+    this.followBody = meta.camera.follow ? model.bodies.findIndex((b) => b.name === meta.camera.follow) : -1;
+    this.resetCamera();
+  }
+
+  update(s: State) {
+    this.latest = s;
+  }
+
+  resetCamera() {
+    if (!this.meta) return;
+    const c = this.meta.camera;
+    let dx = 0;
+    let dy = 0;
+    if (this.followBody > 0 && this.latest) {
+      dx = this.latest.xpos[3 * this.followBody];
+      dy = this.latest.xpos[3 * this.followBody + 1];
+    }
+    this.controls.target.set(c.target[0] + dx, c.target[1] + dy, c.target[2]);
+    this.camera.position.set(c.position[0] + dx, c.position[1] + dy, c.position[2]);
+    this.controls.update();
+  }
+
+  // ------------------------------------------------------------------ internals
+  private buildFloor(z: number) {
+    disposeTree(this.floor);
+    this.floor.clear();
+    const plane = new THREE.Mesh(
+      new THREE.PlaneGeometry(80, 80),
+      new THREE.MeshStandardMaterial({ color: 0x11141a, roughness: 0.92, metalness: 0 }),
+    );
+    plane.receiveShadow = true;
+    const grid = new THREE.GridHelper(40, 80, 0x2c3340, 0x1d222b);
+    grid.rotation.x = Math.PI / 2;            // GridHelper lies in xz; MuJoCo's floor is xy
+    grid.position.z = 0.0008;
+    const gm = grid.material as THREE.Material;
+    gm.transparent = true;
+    gm.opacity = 0.9;
+    gm.depthWrite = false;
+    this.floor.position.z = z;
+    this.floor.add(plane, grid);
+  }
+
+  private resize() {
+    const w = Math.max(1, this.stage.clientWidth);
+    const h = Math.max(1, this.stage.clientHeight);
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+  }
+
+  private frame = (now: number) => {
+    requestAnimationFrame(this.frame);
+    const s = this.latest;
+    if (s && s.tick !== this.appliedTick) {
+      for (let b = 1; b < this.bodies.length; b++) {
+        const g = this.bodies[b];
+        g.position.set(s.xpos[3 * b], s.xpos[3 * b + 1], s.xpos[3 * b + 2]);
+        g.quaternion.set(s.xquat[4 * b + 1], s.xquat[4 * b + 2], s.xquat[4 * b + 3], s.xquat[4 * b]);
+      }
+      this.appliedTick = s.tick;
+    }
+    if (this.followBody > 0 && !this.drag) {
+      const p = this.bodies[this.followBody].position;
+      const t = this.controls.target;
+      this.tmp.set((p.x - t.x) * 0.05, (p.y - t.y) * 0.05, 0);
+      t.add(this.tmp);
+      this.camera.position.add(this.tmp);
+    }
+    this.sunTarget.position.copy(this.controls.target);
+    this.sun.position.copy(this.controls.target).add(SUN_OFFSET);
+    this.updateDragArrow();
+    this.updateFlashes(now);
+    this.controls.update();
+    this.renderer.render(this.scene, this.camera);
+  };
+
+  private setNdc(ev: PointerEvent) {
+    const r = this.canvas.getBoundingClientRect();
+    this.ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+    this.raycaster.setFromCamera(this.ndc, this.camera);
+  }
+
+  private pick(ev: PointerEvent): THREE.Intersection | undefined {
+    this.setNdc(ev);
+    return this.raycaster.intersectObjects(this.pickables, false)[0];
+  }
+
+  // N per kg of the pushed subtree, per scene: a click, and a full drag of DRAG_FULL_M
+  private nudgeForce(b: number) { return (this.meta?.push.nudge ?? 7) * this.subtreeMass[b]; }
+  private maxForce(b: number) { return (this.meta?.push.max ?? 16) * this.subtreeMass[b]; }
+
+  private onDown = (ev: PointerEvent) => {
+    if (ev.button !== 0 || ev.target !== this.canvas) return;
+    const hit = this.pick(ev);
+    if (!hit) return;
+    const body = hit.object.userData.body as number;
+    this.controls.enabled = false;           // this drag is a push, not an orbit
+    this.drag = {
+      body,
+      local: this.bodies[body].worldToLocal(hit.point.clone()),
+      plane: new THREE.Plane(new THREE.Vector3(0, 0, 1), -hit.point.z),
+      current: hit.point.clone(),
+      x0: ev.clientX,
+      y0: ev.clientY,
+      moved: false,
+    };
+    this.canvas.style.cursor = 'grabbing';
+    ev.preventDefault();
+  };
+
+  private onMove = (ev: PointerEvent) => {
+    if (this.drag) {
+      this.setNdc(ev);
+      this.raycaster.ray.intersectPlane(this.drag.plane, this.drag.current);
+      if (Math.hypot(ev.clientX - this.drag.x0, ev.clientY - this.drag.y0) > 5) this.drag.moved = true;
+      const f = this.dragForce(this.drag);
+      const r = this.stage.getBoundingClientRect();
+      this.dragLabel.style.left = `${ev.clientX - r.left}px`;
+      this.dragLabel.style.top = `${ev.clientY - r.top}px`;
+      this.dragLabel.textContent = `${f.length().toFixed(f.length() < 10 ? 1 : 0)} N`;
+      this.dragLabel.hidden = !this.drag.moved;
+      return;
+    }
+    if (ev.target !== this.canvas || ev.buttons) {
+      if (this.hovered !== -1 && ev.target !== this.canvas) this.setHover(-1);
+      return;
+    }
+    const hit = this.pick(ev);
+    this.setHover(hit ? (hit.object.userData.body as number) : -1);
+  };
+
+  private onUp = (ev: PointerEvent) => {
+    const d = this.drag;
+    if (!d) return;
+    this.drag = undefined;
+    this.controls.enabled = true;
+    this.dragArrow.visible = false;
+    this.dragLabel.hidden = true;
+    this.canvas.style.cursor = this.hovered > 0 ? 'grab' : '';
+    let f: THREE.Vector3;
+    if (!d.moved) {
+      // A click is a poke: push away from the side that was clicked, along the screen's horizontal.
+      const right = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 0);
+      right.z = 0;
+      right.normalize();
+      const com = this.bodies[d.body].position.clone().project(this.camera);
+      const r = this.canvas.getBoundingClientRect();
+      const comX = ((com.x + 1) / 2) * r.width + r.left;
+      f = right.multiplyScalar((ev.clientX <= comX ? 1 : -1) * this.nudgeForce(d.body));
+    } else {
+      f = this.dragForce(d);
+    }
+    if (f.lengthSq() < 1e-8) return;
+    this.flash(d.body, f);
+    this.onPush(d.body, [f.x, f.y, f.z]);
+  };
+
+  private grabPoint(d: NonNullable<View3D['drag']>, out: THREE.Vector3): THREE.Vector3 {
+    return this.bodies[d.body].localToWorld(out.copy(d.local));
+  }
+
+  private dragForce(d: NonNullable<View3D['drag']>): THREE.Vector3 {
+    const v = new THREE.Vector3().subVectors(d.current, this.grabPoint(d, this.tmp2));
+    v.z = 0;
+    const len = v.length();
+    if (len < 1e-6) return v.set(0, 0, 0);
+    return v.multiplyScalar((Math.min(1, len / DRAG_FULL_M) * this.maxForce(d.body)) / len);
+  }
+
+  private updateDragArrow() {
+    const d = this.drag;
+    if (!d || !d.moved) {
+      this.dragArrow.visible = false;
+      return;
+    }
+    const start = this.grabPoint(d, this.tmp2);
+    const v = this.tmp.subVectors(d.current, start);
+    v.z = 0;
+    const len = v.length();
+    if (len < 0.01) {
+      this.dragArrow.visible = false;
+      return;
+    }
+    this.dragArrow.position.copy(start);
+    this.dragArrow.setDirection(v.divideScalar(len));
+    const head = Math.min(0.08, len * 0.35);
+    this.dragArrow.setLength(len, head, head * 0.6);
+    this.dragArrow.visible = true;
+  }
+
+  private flash(body: number, f: THREE.Vector3) {
+    const dir = f.clone().normalize();
+    const len = 0.12 + 0.3 * Math.min(1, f.length() / this.maxForce(body));
+    const origin = this.bodies[body].position.clone().addScaledVector(dir, -len - 0.06);
+    const arrow = new THREE.ArrowHelper(dir, origin, len, ACCENT, len * 0.32, len * 0.2);
+    arrow.traverse((o) => {
+      const m = (o as THREE.Mesh).material as THREE.Material | undefined;
+      if (m) m.transparent = true;
+    });
+    this.scene.add(arrow);
+    this.flashes.push({ arrow, t0: performance.now() });
+  }
+
+  private updateFlashes(now: number) {
+    this.flashes = this.flashes.filter(({ arrow, t0 }) => {
+      const k = (now - t0) / 800;
+      if (k >= 1) {
+        this.scene.remove(arrow);
+        arrow.dispose();
+        return false;
+      }
+      arrow.traverse((o) => {
+        const m = (o as THREE.Mesh).material as THREE.Material | undefined;
+        if (m) m.opacity = 1 - k * k;
+      });
+      return true;
+    });
+  }
+
+  private setHover(b: number) {
+    if (b === this.hovered) return;
+    for (const m of this.bodyMeshes[this.hovered] ?? []) (m.material as THREE.MeshStandardMaterial).emissive.setHex(0);
+    this.hovered = b;
+    for (const m of this.bodyMeshes[b] ?? []) (m.material as THREE.MeshStandardMaterial).emissive.setHex(0x3d1c08);
+    this.canvas.style.cursor = b > 0 ? 'grab' : '';
+  }
+}

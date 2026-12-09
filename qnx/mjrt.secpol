@@ -1,0 +1,19 @@
+# mjrt: fallback security policy rule (QNX 8.0 security policy language).
+# Copyright 2026 The mjrt authors. Licensed under the Apache License, Version 2.0.
+#
+# Normally not needed. The policy is recorded by secpolgenerate while the demo
+# runs on an image built with mkqnximage --secpol=open (docs/SECURITY.md). Each
+# controller, started by SLM as ctl_t, calls secpol_transition_type(NULL, NULL, 0)
+# once it holds its connection to mjrt (controllers/ctl_common.c), and
+# secpolgenerate records the derived "run" type it moves to (ctl_t__run, the same
+# way QNX's own services get types such as slogger_t__run). Because the controller
+# does nothing new after that point, the run type gets no rules.
+#
+# scripts/secpol-review.py checks the recorded policy. Only if it reports that
+# there is no derive_type rule for ctl_t, append this file to the policy before
+# building the secure image. The controllers then switch to ctl_run_t, which has
+# no rules at all: no files, not even world-readable ones such as /etc/passwd,
+# and no network. The viewer's "Escape" fault demonstrates exactly that.
+
+type ctl_run_t;
+derive_type ctl_t run ctl_run_t;

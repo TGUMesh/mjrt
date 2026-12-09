@@ -1,0 +1,105 @@
+<!doctype html>
+<!-- mjrt viewer. Copyright 2026 The mjrt authors. Licensed under the Apache License, Version 2.0. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>mjrt · MuJoCo physics in real time on QNX</title>
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+  </head>
+  <body>
+    <header class="top">
+      <div class="brand">
+        <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+          <rect x="1" y="1" width="30" height="30" rx="8" fill="#ff6b1f" />
+          <path d="M8.5 22.5v-13l7.5 7.5 7.5-7.5v13" fill="none" stroke="#1a0d05" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <div>
+          <div class="wordmark">mjrt</div>
+          <div class="tagline">MuJoCo robot physics, running in real time on QNX</div>
+        </div>
+      </div>
+      <nav class="tabs" id="tabs" role="tablist" aria-label="Scenes"></nav>
+      <div class="system" id="system" data-state="connecting"><span class="dot"></span><span>connecting…</span></div>
+    </header>
+
+    <main class="layout">
+      <section class="card stage" id="stage" aria-label="3D view">
+        <canvas id="view" tabindex="0"></canvas>
+        <div class="hud hud-tl">
+          <div class="scene-title" id="scene-title">&nbsp;</div>
+          <div class="scene-sub" id="scene-sub"></div>
+          <div class="scene-hint">Drag a body to push it · click to nudge · right-drag pans · scroll zooms</div>
+        </div>
+        <div class="hud hud-tr">
+          <div class="clock"><span class="label">sim time</span><span class="value" id="sim-time">0.000 s</span></div>
+          <div class="clock"><span class="label">physics tick</span><span class="value" id="sim-tick">0</span></div>
+          <button class="icon-btn" id="btn-camera" title="Reset camera (C)" aria-label="Reset camera"></button>
+        </div>
+        <div class="banner" id="banner" role="status" aria-live="polite" hidden></div>
+        <div class="dock" id="dock" role="toolbar" aria-label="Fault injection and controls"></div>
+        <div class="tooltip dock-tip" id="dock-tip" hidden></div>
+        <div class="drag-label" id="drag-label" hidden></div>
+      </section>
+
+      <section class="strip">
+        <div class="card chart-card">
+          <div class="card-head">
+            <h2 id="chart-title">Signal</h2>
+            <div class="legend" aria-label="Status band">
+              <span><i class="ok"></i>in control</span>
+              <span><i class="safe"></i>safe action</span>
+              <span><i class="down"></i>no controller</span>
+            </div>
+          </div>
+          <div class="chart-wrap"><canvas id="timeline" aria-label="Signal over the last 20 seconds"></canvas><div class="tooltip" id="timeline-tip" hidden></div></div>
+        </div>
+        <div class="card term-card">
+          <div class="card-head"><h2>/dev/mujoco</h2><div class="seg" id="term-files" role="tablist" aria-label="Files"></div></div>
+          <pre class="term" id="term" aria-live="off"></pre>
+        </div>
+      </section>
+
+      <aside class="side">
+        <div class="card">
+          <div class="card-head"><h2>Controller</h2><span class="status" id="ctl-status" data-state="down"></span></div>
+          <div class="ctl-body">
+            <div class="ctl-name"><span class="exe" id="ctl-exe">&nbsp;</span><span class="pid" id="ctl-pid"></span></div>
+            <p class="ctl-desc" id="ctl-desc"></p>
+            <dl class="meta">
+              <div><dt>restarts</dt><dd class="num" id="ctl-restarts">0</dd></div>
+              <div><dt>missed ticks</dt><dd class="num" id="ctl-missed">0</dd></div>
+              <div><dt>if it fails</dt><dd id="ctl-safe" title="">safe action</dd></div>
+            </dl>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Real-time loop</h2><span class="sub" id="loop-sub"></span></div>
+          <div class="tiles">
+            <div class="tile"><div class="label">Physics rate</div><div class="value" id="t-rate">–</div></div>
+            <div class="tile"><div class="label">Tick work, avg / max</div><div class="value" id="t-step">–</div></div>
+          </div>
+          <div class="hist-wrap"><canvas id="hist" aria-label="Tick period jitter histogram"></canvas><div class="tooltip" id="hist-tip" hidden></div></div>
+          <div class="counters">
+            <div>overruns <b id="c-overruns">0</b></div>
+            <div>missed <b id="c-missed">0</b></div>
+            <div>rejected <b id="c-rejected">0</b></div>
+            <div>safe engaged <b id="c-safe">0</b></div>
+            <div>watchdog <b id="c-watchdog">0</b></div>
+            <div>jitter max <b id="c-jitter">0</b></div>
+          </div>
+          <div class="footnote" id="loop-note"></div>
+        </div>
+
+        <div class="card events-card">
+          <div class="card-head"><h2>Events</h2><span class="sub">mjrt log · sim time</span></div>
+          <ol class="events" id="events" aria-live="polite"></ol>
+        </div>
+      </aside>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

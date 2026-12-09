@@ -1,0 +1,102 @@
+# Checks that run on GitHub's Linux machines. QNX itself can't run here: the QNX build,
+# MuJoCo's unit tests on QNX and the demo run in QEMU (docs/TEST_RESULTS.md).
+# Copyright 2026 The mjrt authors. Licensed under the Apache License, Version 2.0.
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MUJOCO_VERSION: "4.1.0"
+
+jobs:
+  host:
+    name: Host tools, scripts, policy review
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: host/requirements.txt
+      - run: pip install -r host/requirements.txt
+      - name: Shell scripts parse
+        run: |
+          for f in scripts/*.sh; do bash -n "$f"; done
+          for f in qnx/*.sh tests/compile_check.sh ports/mujoco/qnxtests.sh; do sh -n "$f"; done
+      - name: Python compiles
+        run: python -m py_compile host/*.py host/mjrt_ref/*.py scripts/*.py tests/*.py
+      - name: QNX API map in docs/QNX_EVIDENCE.md matches the code
+        run: python scripts/qnx-evidence.py --check
+      - name: Tests (the loopback tests run in their own job)
+        run: pytest -q tests
+
+  compile-check:
+    name: C compile check (QNX APIs from tests/qnx-stubs)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: MuJoCo headers
+        run: git clone --depth 1 --branch "$MUJOCO_VERSION" https://github.com/google-deepmind/mujoco.git "$RUNNER_TEMP/mujoco"
+      - run: MUJOCO_INCLUDE="$RUNNER_TEMP/mujoco/include" sh tests/compile_check.sh
+
+  loopback:
+    name: Controllers vs Python references (MuJoCo C library, port options)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Cache MuJoCo build
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/mujoco-install
+          key: mujoco-${{ env.MUJOCO_VERSION }}-port-${{ hashFiles('ports/mujoco/common.mk', 'ports/mujoco/patches/*.patch') }}-v1
+      - name: Build MuJoCo as the QNX port does (its patches; AVX and LTO off)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$MUJOCO_VERSION" https://github.com/google-deepmind/mujoco.git "$RUNNER_TEMP/mujoco"
+          for p in ports/mujoco/patches/*.patch; do git -C "$RUNNER_TEMP/mujoco" apply "$PWD/$p"; done
+          cmake -S "$RUNNER_TEMP/mujoco" -B "$RUNNER_TEMP/mujoco-build" \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$HOME/mujoco-install" -DCMAKE_INSTALL_LIBDIR=lib \
+            -DMUJOCO_BUILD_TESTS=OFF -DBUILD_TESTING=OFF -DMUJOCO_TEST_PYTHON_UTIL=OFF \
+            -DMUJOCO_BUILD_EXAMPLES=OFF -DMUJOCO_BUILD_SIMULATE=OFF -DMUJOCO_BUILD_STUDIO=OFF \
+            -DMUJOCO_WITH_USD=OFF -DMUJOCO_USE_FILAMENT=OFF \
+            -DMUJOCO_ENABLE_AVX=OFF -DMUJOCO_ENABLE_AVX_INTRINSICS=OFF -DMUJOCO_ENABLE_LTO=OFF \
+            -DMUJOCO_ENABLE_RPATH=OFF
+          cmake --build "$RUNNER_TEMP/mujoco-build" -j "$(nproc)"
+          cmake --install "$RUNNER_TEMP/mujoco-build"
+      - name: Build the loopback controllers (the controllers' own sources, unchanged)
+        run: |
+          cmake -S tests/loopback -B build-loopback -DCMAKE_BUILD_TYPE=Release \
+            -Dmujoco_DIR="$HOME/mujoco-install/lib/cmake/mujoco"
+          cmake --build build-loopback
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: host/requirements.txt
+      - run: pip install -r host/requirements.txt
+      - name: Loopback tests
+        run: LOOPBACK_BIN=build-loopback LD_LIBRARY_PATH="$HOME/mujoco-install/lib" pytest -q tests/test_loopback.py
+
+  viewer:
+    name: Viewer (TypeScript check and build)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run build

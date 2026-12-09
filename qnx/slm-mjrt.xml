@@ -1,0 +1,86 @@
+<?xml version="1.0"?>
+<!--
+  mjrt on QNX 8.0: System Launch and Monitor (SLM) configuration.
+  Copyright 2026 The mjrt authors. Licensed under the Apache License, Version 2.0.
+
+  Started by bin/mjrt-start.sh as a separate SLM instance (slm -n /dev/slm-mjrt),
+  so it never touches the system's own startup.
+
+  Two physics servers (one per scene, SCHED_FIFO 40, 500 Hz from each model's 2 ms
+  timestep), their controllers (SCHED_FIFO 35, unprivileged user1) and the web
+  bridge (qnxuser). The real-time threads are pinned to CPU 1 (-c 1); on a
+  single-CPU machine they log a warning and run unpinned. Everything else,
+  including mjweb, runs at normal priority. SLM restarts a controller whenever it terminates abnormally:
+  killed from the viewer, killed by mjrt's watchdog, or crashed. While it is gone,
+  mjrt applies the scene's safe action; the restarted controller waits 1.5 s (-w)
+  for the robot to settle, then takes over from where the robot is.
+
+  mjrt-start.sh secpol turns each "secpol:" comment below into a security type
+  (see docs/SECURITY.md); without it the processes are isolated by user ID only.
+-->
+<SLM:system>
+
+  <!-- physics: quadruped starts lying down, falls back to joint damping -->
+  <SLM:component name="mjrt-quadruped">
+    <SLM:command>/data/mjrt/bin/mjrt</SLM:command>
+    <SLM:args>-m /data/mjrt/models/quadruped.xml -n quadruped -k lie -s damp:4 -M 3 -W 250 -p 40 -c 1</SLM:args>
+    <SLM:envvar>LD_LIBRARY_PATH=/data/mjrt/lib</SLM:envvar>
+    <SLM:stderr iomode="a">/data/mjrt/log/mjrt-quadruped.log</SLM:stderr>
+    <SLM:waitfor wait="pathname" polltime="100:20000">/dev/mujoco/quadruped</SLM:waitfor>
+    <SLM:repair>restart</SLM:repair>
+    <!-- secpol: <SLM:type>mjrt_t</SLM:type> -->
+  </SLM:component>
+
+  <!-- physics: cart-pole starts hanging down, falls back to a cart brake -->
+  <SLM:component name="mjrt-cartpole">
+    <SLM:command>/data/mjrt/bin/mjrt</SLM:command>
+    <SLM:args>-m /data/mjrt/models/cartpole.xml -n cartpole -k down -s damp:5 -M 3 -W 250 -p 40 -c 1</SLM:args>
+    <SLM:envvar>LD_LIBRARY_PATH=/data/mjrt/lib</SLM:envvar>
+    <SLM:stderr iomode="a">/data/mjrt/log/mjrt-cartpole.log</SLM:stderr>
+    <SLM:waitfor wait="pathname" polltime="100:20000">/dev/mujoco/cartpole</SLM:waitfor>
+    <SLM:repair>restart</SLM:repair>
+    <!-- secpol: <SLM:type>mjrt_t</SLM:type> -->
+  </SLM:component>
+
+  <!-- model-based stance controller: links MuJoCo for its own copy of the robot -->
+  <SLM:component name="ctl-quadruped">
+    <SLM:depend state="session">mjrt-quadruped</SLM:depend>
+    <SLM:command>/data/mjrt/bin/ctl_quadruped</SLM:command>
+    <SLM:args>-m /data/mjrt/models/quadruped.xml -n quadruped -p 35 -c 1 -w 1500</SLM:args>
+    <SLM:user>user1</SLM:user>
+    <SLM:envvar>LD_LIBRARY_PATH=/data/mjrt/lib</SLM:envvar>
+    <SLM:stderr iomode="a">/data/mjrt/log/ctl-quadruped.log</SLM:stderr>
+    <SLM:repair>restart</SLM:repair>
+    <!-- secpol: <SLM:type>ctl_t</SLM:type> -->
+  </SLM:component>
+
+  <!-- neural swing-up policy: plain C, no MuJoCo, no files -->
+  <SLM:component name="ctl-cartpole">
+    <SLM:depend state="session">mjrt-cartpole</SLM:depend>
+    <SLM:command>/data/mjrt/bin/ctl_policy</SLM:command>
+    <SLM:args>-n cartpole -p 35 -c 1 -w 1500</SLM:args>
+    <SLM:user>user1</SLM:user>
+    <SLM:stderr iomode="a">/data/mjrt/log/ctl-cartpole.log</SLM:stderr>
+    <SLM:repair>restart</SLM:repair>
+    <!-- secpol: <SLM:type>ctl_t</SLM:type> -->
+  </SLM:component>
+
+  <!-- web bridge: serves the viewer and /api from /dev/mujoco, best effort (no real-time priority) -->
+  <SLM:component name="mjweb">
+    <SLM:depend state="stateless">mjrt-quadruped</SLM:depend>
+    <SLM:depend state="stateless">mjrt-cartpole</SLM:depend>
+    <SLM:command>/data/mjrt/bin/mjweb</SLM:command>
+    <SLM:args>-p 8080 -r /data/mjrt/web -d /dev/mujoco</SLM:args>
+    <SLM:user>qnxuser</SLM:user>
+    <SLM:stderr iomode="a">/data/mjrt/log/mjweb.log</SLM:stderr>
+    <SLM:repair>restart</SLM:repair>
+    <!-- secpol: <SLM:type>mjweb_t</SLM:type> -->
+  </SLM:component>
+
+  <SLM:module name="mjrt">
+    <SLM:member>mjrt-*</SLM:member>
+    <SLM:member>ctl-*</SLM:member>
+    <SLM:member>mjweb</SLM:member>
+  </SLM:module>
+
+</SLM:system>

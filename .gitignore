@@ -1,0 +1,28 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+# Node / web
+web/node_modules/
+web/dist/
+# Build outputs
+build/
+build-*/
+out/
+*.o
+*.so
+*.a
+# Host training artifacts (final weights are committed under controllers/)
+host/runs/
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# local tool settings
+.claude/
+
+# submission working files (video script, Devpost text): not part of the repository
+submission/

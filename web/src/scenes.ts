@@ -1,0 +1,106 @@
+// What the viewer knows about each scene beyond its model.json.
+// Copyright 2026 The mjrt authors. Licensed under the Apache License, Version 2.0.
+import type { Model, State } from './api';
+
+export interface Signal {
+  title: string;              // chart title, names the single series
+  unit: string;
+  min: number;
+  max: number;
+  ticks: number[];
+  wraps?: boolean;            // angle: do not draw a line across the +-180 seam
+  value: (s: State, m: Model) => number;
+  format: (v: number) => string;
+}
+
+export interface SceneMeta {
+  title: string;
+  controller: string;
+  description: string;
+  safeAction: string;         // what mjrt does on its own when the controller fails
+  safeShort: string;
+  safeVerb: string;           // completes "On the next tick mjrt ..."
+  signal: Signal;
+  /** Push strength in N per kg of the pushed subtree, for 100 ms: a click, and a full drag.
+   *  Kept inside what the scene's controller is shown to survive (see docs/TEST_RESULTS.md). */
+  push: { nudge: number; max: number };
+  camera: { position: [number, number, number]; target: [number, number, number]; follow?: string };
+}
+
+const bodyZ = (name: string) => (s: State, m: Model) => {
+  const b = m.bodies.find((x) => x.name === name)?.id ?? 1;
+  return s.xpos[3 * b + 2];
+};
+
+const wrapDeg = (rad: number) => {
+  const d = (rad * 180) / Math.PI;
+  return ((((d + 180) % 360) + 360) % 360) - 180;
+};
+
+export const SCENES: Record<string, SceneMeta> = {
+  quadruped: {
+    title: 'Quadruped',
+    controller: 'ctl_quadruped',
+    description:
+      'Model-based stance control. The controller links MuJoCo and evaluates the robot’s own dynamics every tick (gravity, Coriolis, foot Jacobians) for its feedforward torques.',
+    safeAction: 'joint damping: the robot sinks down gently',
+    safeShort: 'damping',
+    safeVerb: 'damps every joint, so the robot sinks down gently',
+    push: { nudge: 4, max: 7 },     // the stance controller survives 8 N/kg in every direction
+    signal: {
+      title: 'Torso height',
+      unit: 'cm',
+      min: 0,
+      max: 40,
+      ticks: [0, 10, 20, 30, 40],
+      value: (s, m) => bodyZ('torso')(s, m) * 100,
+      format: (v) => `${v.toFixed(1)} cm`,
+    },
+    camera: { position: [0.86, -1.18, 0.52], target: [0, 0, 0.19], follow: 'torso' },
+  },
+  cartpole: {
+    title: 'Cart-pole',
+    controller: 'ctl_policy',
+    description:
+      'A neural network policy (24 tanh units) trained on a laptop with MuJoCo and compiled into a QNX process. It swings the pole up and balances it, deciding 50 times a second.',
+    safeAction: 'cart brake: the pole falls freely',
+    safeShort: 'cart brake',
+    safeVerb: 'brakes the cart, so the pole falls freely',
+    push: { nudge: 7, max: 16 },    // knocking the pole over is fine: the policy swings it back up
+    signal: {
+      title: 'Pole angle from upright',
+      unit: '°',
+      min: -180,
+      max: 180,
+      ticks: [-180, -90, 0, 90, 180],
+      wraps: true,
+      value: (s) => wrapDeg(s.qpos[1]),
+      format: (v) => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(1)}°`,
+    },
+    camera: { position: [0, -3.8, 0.42], target: [0, 0, 0.02] },
+  },
+};
+
+export function metaFor(name: string): SceneMeta {
+  return (
+    SCENES[name] ?? {
+      title: name,
+      controller: 'controller',
+      description: 'A controller process connected to /dev/mujoco/' + name + '/ctl.',
+      safeAction: 'the scene’s safe action',
+      safeShort: 'safe action',
+      safeVerb: 'applies the scene’s safe action',
+      push: { nudge: 7, max: 16 },
+      signal: {
+        title: 'qpos[0]',
+        unit: '',
+        min: -2,
+        max: 2,
+        ticks: [-2, -1, 0, 1, 2],
+        value: (s) => s.qpos[0] ?? 0,
+        format: (v) => v.toFixed(3),
+      },
+      camera: { position: [2, -2.5, 1.2], target: [0, 0, 0.3] },
+    }
+  );
+}

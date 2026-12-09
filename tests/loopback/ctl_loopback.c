@@ -1,0 +1,220 @@
+/*
+ * Loopback transport for the mjrt controllers (tests only).
+ * Copyright 2026 The mjrt authors. Licensed under the Apache License, Version 2.0.
+ *
+ * Implements controllers/ctl_common.h without mjrt: ctl_step() applies the
+ * command to an in-process MuJoCo simulation and calls mj_step() once, which is
+ * what mjrt's physics tick does when a controller meets its deadline. The
+ * controllers' own source files are compiled unchanged against it, so their
+ * control laws can be tested against MuJoCo's C library on any host, in CI, or
+ * on QNX itself, with no resource manager involved.
+ *
+ * Environment:
+ *   LOOPBACK_MODEL    model XML to simulate (required)
+ *   LOOPBACK_KEY      keyframe to start from (optional)
+ *   LOOPBACK_SECONDS  simulated duration (default 6)
+ *   LOOPBACK_PUSH     "t0 duration body fx fy fz": a force on a body, in N (optional)
+ *   LOOPBACK_TRACE    CSV file: time and qpos after every tick (optional)
+ *
+ * When the time is up it prints one JSON line with the final state and exits 0.
+ * A command with the wrong size or a NaN/Inf entry exits 2 at once.
+ */
+#define _POSIX_C_SOURCE 200809L   /* clock_gettime() under -std=c11 */
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <mujoco/mujoco.h>
+
+#include "ctl_common.h"
+
+static mjModel *sim_m;
+static mjData  *sim_d;
+static double   t_end = 6.0;
+static struct {
+    double t0, dur, f[3];
+    int    body;
+} push = {0.0, 0.0, {0.0, 0.0, 0.0}, -1};
+static FILE    *trace;
+static uint64_t ticks;
+static double   us_sum, us_max;
+static struct timespec c_start;
+
+static void fill_reply(mjrt_client_t *c)
+{
+    mjrt_step_rep_t *r = &c->rep;
+    r->tick = ticks;
+    r->time = sim_d->time;
+    r->epoch = 0;
+    r->status = 0;
+    r->fault = MJRT_FAULT_NONE;
+    r->nq = (uint32_t)sim_m->nq;
+    r->nv = (uint32_t)sim_m->nv;
+    r->nu = (uint32_t)sim_m->nu;
+    r->nsensordata = (uint32_t)sim_m->nsensordata;
+    memcpy(r->qpos, sim_d->qpos, sizeof(double) * (size_t)sim_m->nq);
+    memcpy(r->qvel, sim_d->qvel, sizeof(double) * (size_t)sim_m->nv);
+    memcpy(r->sensordata, sim_d->sensordata, sizeof(double) * (size_t)sim_m->nsensordata);
+}
+
+static void write_trace(void)
+{
+    if (!trace) {
+        return;
+    }
+    fprintf(trace, "%.9g", sim_d->time);
+    for (int i = 0; i < sim_m->nq; i++) {
+        fprintf(trace, ",%.17g", sim_d->qpos[i]);
+    }
+    fputc('\n', trace);
+}
+
+static void finish(void)
+{
+    if (trace) {
+        fclose(trace);
+    }
+    printf("{\"time\": %.6f, \"ticks\": %llu, \"compute_us_avg\": %.3f, \"compute_us_max\": %.3f, \"qpos\": [",
+           sim_d->time, (unsigned long long)ticks, ticks ? us_sum / (double)ticks : 0.0, us_max);
+    for (int i = 0; i < sim_m->nq; i++) {
+        printf("%s%.17g", i ? ", " : "", sim_d->qpos[i]);
+    }
+    printf("], \"qvel\": [");
+    for (int i = 0; i < sim_m->nv; i++) {
+        printf("%s%.17g", i ? ", " : "", sim_d->qvel[i]);
+    }
+    printf("]}\n");
+    fflush(stdout);
+    exit(0);
+}
+
+void ctl_rt_setup(const char *who, int prio, int cpu)
+{
+    (void)who; (void)prio; (void)cpu;
+}
+
+void ctl_settle(const char *who, int ms)
+{
+    (void)who; (void)ms;
+}
+
+int ctl_open(mjrt_client_t *c, const char *scene)
+{
+    char err[1000] = "";
+    const char *path = getenv("LOOPBACK_MODEL");
+    if (!path || !*path) {
+        fprintf(stderr, "loopback: set LOOPBACK_MODEL to the model XML\n");
+        return -1;
+    }
+    sim_m = mj_loadXML(path, NULL, err, sizeof err);
+    if (!sim_m) {
+        fprintf(stderr, "loopback: cannot load %s: %s\n", path, err);
+        return -1;
+    }
+    sim_d = mj_makeData(sim_m);
+    const char *key = getenv("LOOPBACK_KEY");
+    if (key && *key) {
+        int k = mj_name2id(sim_m, mjOBJ_KEY, key);
+        if (k < 0) {
+            fprintf(stderr, "loopback: no keyframe named %s\n", key);
+            return -1;
+        }
+        mj_resetDataKeyframe(sim_m, sim_d, k);
+    }
+    mj_forward(sim_m, sim_d);
+
+    const char *s = getenv("LOOPBACK_SECONDS");
+    if (s && *s) {
+        t_end = atof(s);
+    }
+    const char *p = getenv("LOOPBACK_PUSH");
+    if (p && *p) {
+        char body[64];
+        if (sscanf(p, "%lf %lf %63s %lf %lf %lf", &push.t0, &push.dur, body,
+                   &push.f[0], &push.f[1], &push.f[2]) != 6 ||
+            (push.body = mj_name2id(sim_m, mjOBJ_BODY, body)) < 0) {
+            fprintf(stderr, "loopback: bad LOOPBACK_PUSH \"%s\" (want: t0 duration body fx fy fz)\n", p);
+            return -1;
+        }
+    }
+    const char *tp = getenv("LOOPBACK_TRACE");
+    if (tp && *tp && !(trace = fopen(tp, "w"))) {
+        fprintf(stderr, "loopback: cannot write %s\n", tp);
+        return -1;
+    }
+
+    memset(c, 0, sizeof *c);
+    c->fd = -1;
+    fill_reply(c);
+    write_trace();
+    fprintf(stderr, "loopback: %s as scene '%s' (nq %d, nv %d, nu %d), %.2f s simulated\n",
+            path, scene, (int)sim_m->nq, (int)sim_m->nv, (int)sim_m->nu, t_end);
+    return 0;
+}
+
+int ctl_step(mjrt_client_t *c, const double *ctrl, int nu)
+{
+    if (nu != sim_m->nu) {
+        fprintf(stderr, "loopback: command has %d entries, the model has %d actuators\n", nu, (int)sim_m->nu);
+        exit(2);
+    }
+    for (int i = 0; i < nu; i++) {
+        if (!isfinite(ctrl[i])) {
+            fprintf(stderr, "loopback: non-finite command for actuator %d at t=%.4f\n", i, sim_d->time);
+            exit(2);
+        }
+        sim_d->ctrl[i] = ctrl[i];
+    }
+    if (push.body >= 0) {
+        int on = sim_d->time >= push.t0 && sim_d->time < push.t0 + push.dur;
+        double *f = sim_d->xfrc_applied + 6 * push.body;
+        for (int k = 0; k < 3; k++) {
+            f[k] = on ? push.f[k] : 0.0;
+        }
+    }
+    mj_step(sim_m, sim_d);
+    ticks++;
+    fill_reply(c);
+    write_trace();
+    if (sim_d->time >= t_end - 0.5 * sim_m->opt.timestep) {
+        finish();
+    }
+    return 0;
+}
+
+void ctl_note(mjrt_client_t *c, const char *fmt, ...)
+{
+    char text[MJRT_NOTE_LEN];
+    va_list ap;
+    (void)c;
+    va_start(ap, fmt);
+    vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
+    fprintf(stderr, "loopback: controller says: %s\n", text);
+}
+
+int ctl_handle_faults(mjrt_client_t *c, const char *who)
+{
+    (void)c; (void)who;
+    return 0;
+}
+
+void ctl_compute_begin(mjrt_client_t *c)
+{
+    (void)c;
+    clock_gettime(CLOCK_MONOTONIC, &c_start);
+}
+
+void ctl_compute_end(mjrt_client_t *c)
+{
+    struct timespec now;
+    (void)c;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    double us = (double)(now.tv_sec - c_start.tv_sec) * 1e6 + (double)(now.tv_nsec - c_start.tv_nsec) * 1e-3;
+    us_sum += us;
+    if (us > us_max) {
+        us_max = us;
+    }
+}
