@@ -15,7 +15,11 @@
  *   LOOPBACK_SECONDS  simulated duration (default 6)
  *   LOOPBACK_PUSH     "t0 duration body fx fy fz": a force on a body, in N (optional)
  *   LOOPBACK_TRACE    CSV file: time and qpos after every tick (optional)
+ *   LOOPBACK_COPY     "t src dst": at simulated time t, replace file dst with a copy of
+ *                     src (tests ctl_lua's reloading of its code; optional)
  *
+ * ctl_hold() (the controller asks for the safe action) applies zero commands and is
+ * counted in the final line's "holds"; the controller's notes go to stderr.
  * When the time is up it prints one JSON line with the final state and exits 0.
  * A command with the wrong size or a NaN/Inf entry exits 2 at once.
  */
@@ -38,6 +42,8 @@ static struct {
     int    body;
 } push = {0.0, 0.0, {0.0, 0.0, 0.0}, -1};
 static FILE    *trace;
+static struct { double t; char src[512], dst[512]; int done; } copy = {0.0, "", "", 1};
+static uint64_t holds;
 static uint64_t ticks;
 static double   us_sum, us_max;
 static struct timespec c_start;
@@ -76,8 +82,9 @@ static void finish(void)
     if (trace) {
         fclose(trace);
     }
-    printf("{\"time\": %.6f, \"ticks\": %llu, \"compute_us_avg\": %.3f, \"compute_us_max\": %.3f, \"qpos\": [",
-           sim_d->time, (unsigned long long)ticks, ticks ? us_sum / (double)ticks : 0.0, us_max);
+    printf("{\"time\": %.6f, \"ticks\": %llu, \"holds\": %llu, \"compute_us_avg\": %.3f, \"compute_us_max\": %.3f, \"qpos\": [",
+           sim_d->time, (unsigned long long)ticks, (unsigned long long)holds,
+           ticks ? us_sum / (double)ticks : 0.0, us_max);
     for (int i = 0; i < sim_m->nq; i++) {
         printf("%s%.17g", i ? ", " : "", sim_d->qpos[i]);
     }
@@ -139,6 +146,14 @@ int ctl_open(mjrt_client_t *c, const char *scene)
             return -1;
         }
     }
+    const char *cp = getenv("LOOPBACK_COPY");
+    if (cp && *cp) {
+        if (sscanf(cp, "%lf %511s %511s", &copy.t, copy.src, copy.dst) != 3) {
+            fprintf(stderr, "loopback: bad LOOPBACK_COPY \"%s\" (want: t src dst)\n", cp);
+            return -1;
+        }
+        copy.done = 0;
+    }
     const char *tp = getenv("LOOPBACK_TRACE");
     if (tp && *tp && !(trace = fopen(tp, "w"))) {
         fprintf(stderr, "loopback: cannot write %s\n", tp);
@@ -151,6 +166,52 @@ int ctl_open(mjrt_client_t *c, const char *scene)
     write_trace();
     fprintf(stderr, "loopback: %s as scene '%s' (nq %d, nv %d, nu %d), %.2f s simulated\n",
             path, scene, (int)sim_m->nq, (int)sim_m->nv, (int)sim_m->nu, t_end);
+    return 0;
+}
+
+static void advance(mjrt_client_t *c)
+{
+    if (push.body >= 0) {
+        int on = sim_d->time >= push.t0 && sim_d->time < push.t0 + push.dur;
+        double *f = sim_d->xfrc_applied + 6 * push.body;
+        for (int k = 0; k < 3; k++) {
+            f[k] = on ? push.f[k] : 0.0;
+        }
+    }
+    mj_step(sim_m, sim_d);
+    ticks++;
+    fill_reply(c);
+    write_trace();
+    if (!copy.done && sim_d->time >= copy.t) {
+        char tmp[600];
+        FILE *in = fopen(copy.src, "rb");
+        snprintf(tmp, sizeof tmp, "%s.tmp", copy.dst);
+        FILE *out = fopen(tmp, "wb");
+        int ch;
+        while (in && out && (ch = fgetc(in)) != EOF) {
+            fputc(ch, out);
+        }
+        if (in) fclose(in);
+        if (out) fclose(out);
+        if (!in || !out || rename(tmp, copy.dst) != 0) {
+            fprintf(stderr, "loopback: LOOPBACK_COPY failed\n");
+            exit(2);
+        }
+        fprintf(stderr, "loopback: t=%.3f replaced %s\n", sim_d->time, copy.dst);
+        copy.done = 1;
+    }
+    if (sim_d->time >= t_end - 0.5 * sim_m->opt.timestep) {
+        finish();
+    }
+}
+
+int ctl_hold(mjrt_client_t *c)
+{
+    if (holds++ == 0) {
+        fprintf(stderr, "loopback: t=%.4f the controller asks for the safe action\n", sim_d->time);
+    }
+    mju_zero(sim_d->ctrl, sim_m->nu);
+    advance(c);
     return 0;
 }
 
@@ -167,20 +228,7 @@ int ctl_step(mjrt_client_t *c, const double *ctrl, int nu)
         }
         sim_d->ctrl[i] = ctrl[i];
     }
-    if (push.body >= 0) {
-        int on = sim_d->time >= push.t0 && sim_d->time < push.t0 + push.dur;
-        double *f = sim_d->xfrc_applied + 6 * push.body;
-        for (int k = 0; k < 3; k++) {
-            f[k] = on ? push.f[k] : 0.0;
-        }
-    }
-    mj_step(sim_m, sim_d);
-    ticks++;
-    fill_reply(c);
-    write_trace();
-    if (sim_d->time >= t_end - 0.5 * sim_m->opt.timestep) {
-        finish();
-    }
+    advance(c);
     return 0;
 }
 

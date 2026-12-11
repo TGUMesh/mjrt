@@ -33,6 +33,7 @@ typedef struct {
     enum safe_kind safe;
     double      safe_gain;      /* SAFE_DAMP: generalized force = -gain * joint velocity */
     int         verbose;
+    const char *next_path;      /* -R: where the playground's next model waits for "reload" */
 } mjrt_config_t;
 
 typedef struct {
@@ -58,6 +59,7 @@ typedef struct {
     rcvid_t  ctl_rcvid;           /* waiting MsgSend (deferred reply), 0 if none */
     int      ctl_fresh;           /* a new command arrived since the last tick */
     int      ctl_bad;             /* the newest command was rejected (NaN/Inf) */
+    int      ctl_hold;            /* the controller asked for the safe action (MJRT_REQ_HOLD) */
     int      ctl_missed;          /* consecutive ticks without a fresh command */
     int      ctl_heard;           /* any step message arrived since the last tick */
     int      ctl_silent;          /* consecutive ticks without any message (watchdog) */
@@ -72,6 +74,7 @@ typedef struct {
     uint32_t epoch;
     int      reset_pending;
     int      reset_key;
+    uint64_t exit_tick;           /* "reload" accepted: exit at this tick so SLM restarts us (0: no) */
 
     /* pushes from /dev/mujoco/<scene>/push/<body> */
     struct { int body; double f[3]; int ticks_left; } push[8];
@@ -85,6 +88,10 @@ typedef struct {
 } mjrt_state_t;
 
 extern mjrt_state_t g;
+
+/* main.c: the playground's "reload" command (-R); returns an errno value */
+#define MJRT_EXIT_RELOAD 75
+int  mjrt_reload(void);
 
 /* physics.c */
 int  physics_start(void);

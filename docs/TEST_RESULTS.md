@@ -7,7 +7,8 @@ command in this repository, given with it, so anyone can reproduce it.
 
 QNX runs: QNX SDP 8.0.0 (`com.qnx.qnx800` 8.0.0.00141), image made with `mkqnximage
 --type=qemu --arch=x86_64 --cpu=4 --ram=6G`, QEMU with KVM in WSL 2 (Ubuntu 24.04) on a
-Windows 11 laptop, December 10, 2026. Raw outputs: `build/*-qnx-x86_64.txt` after a run.
+Windows 11 laptop, December 10, 2026; the Playground (section 6) on December 12. Raw outputs:
+`build/*-qnx-x86_64.txt` after a run.
 
 ## Summary
 
@@ -17,8 +18,11 @@ Windows 11 laptop, December 10, 2026. Raw outputs: `build/*-qnx-x86_64.txt` afte
 | The same, with the C side running on QNX | QNX 8.0, QEMU x86_64 | `scripts/deploy-qemu.sh --loopback` | ✅ 11/11 |
 | MuJoCo's own unit tests on QNX | QNX 8.0, QEMU x86_64 | `qnxtests.sh` | ✅ 66/66 binaries, 3,335/3,335 tests |
 | mjrt on QNX: push, kill, hang, NaN, crash, escape | QNX 8.0, QEMU x86_64 | `scripts/demo.sh` | ✅ (escape: see 5.4) |
+| The Playground's Lua controller: examples, broken code, sandbox limits | Linux; QNX 8.0, QEMU x86_64 | `pytest tests/test_playground.py`; `deploy-qemu.sh --loopback` | ✅ 17/17 on both |
+| The Playground on QNX: uploads, model swaps, errors, faults, upload rules | QNX 8.0, QEMU x86_64, plain and `--secpol=secure` | `scripts/demo.sh`, the viewer, `curl` | ✅ (see 6) |
 | MuJoCo 4.1.0 builds for QNX | SDP 8.0, x86_64 | `scripts/build-all.sh --tests` | ✅ |
-| C sources compile against the QNX APIs | Linux, GCC 12 (CI) | `tests/compile_check.sh` | ✅ 9 files, no warnings |
+| The same for aarch64le, with mjrt | SDP 8.0, aarch64le | `scripts/build-all.sh --arch aarch64le --tests` | ✅ builds; not run (no aarch64 target) |
+| C sources compile against the QNX APIs | Linux, GCC 12 (CI) | `tests/compile_check.sh` | ✅ 11 files, no warnings |
 | MuJoCo 4.1.0 builds with the port's patches and CMake options | Linux, GCC 12 (CI) | ci.yml, `loopback` job | ✅ |
 | The port's four patches apply to MuJoCo 4.1.0 | Linux, g++ 12 (CI) | `git apply` | ✅ |
 | Security-policy review script, including the policy recorded on QNX | Linux (CI) | `pytest tests/test_secpol_review.py` | ✅ 9/9 |
@@ -92,8 +96,9 @@ on, and recorded the results in [`models/cartpole_policy.json`](../models/cartpo
 
 ## 4. Build checks without QNX
 
-- **The QNX APIs.** [`tests/compile_check.sh`](../tests/compile_check.sh) compiles all nine C
-  files of mjrt, the controllers and mjweb with GCC 12.2 (`-Wall -Wextra -Wshadow`). It
+- **The QNX APIs.** [`tests/compile_check.sh`](../tests/compile_check.sh) compiles all eleven C
+  files of mjrt, the controllers (with `ctl_lua.c` against Lua 5.4.7's headers) and mjweb with
+  GCC 12.2 (`-Wall -Wextra -Wshadow`). It
   compiles against declarations of the QNX APIs, written from the QNX 8.0 documentation
   ([`tests/qnx-stubs`](../tests/qnx-stubs)). The result is no errors and no warnings. This
   catches C mistakes on every push. It is not a QNX build: nothing is linked or run.
@@ -188,3 +193,51 @@ The QNX run found two bugs in mjrt itself, both fixed: on QNX 8.0 `readdir()` re
 `_IO_XTYPE_READDIR`, which the resource manager refused, so `ls` showed empty directories
 (`mjrt/resmgr.c`); and SLM opens each component's log as the component's user, so the
 controllers and mjweb could not start until `mjrt-start.sh` gave each its own log file.
+
+## 6. The Playground
+
+### 6.1 `ctl_lua`: `pytest tests/test_playground.py`
+
+The loopback harness of section 1 runs `ctl_lua.c`, unchanged, with the Playground's examples and
+with code written to break it. `LOOPBACK_COPY` replaces `controller.lua` partway through a run,
+the way an upload does.
+
+| Test | Passes when | Result |
+|---|---|---|
+| `test_pendulum_swings_up_and_balances` | The pendulum example ends within 0.02 rad of upright | ✅ |
+| `test_cartpole_catches_the_tilted_pole` | The LQR example, from a 0.2 rad tilt, holds the pole up | ✅ |
+| `test_arm_follows_its_circle` | The arm's tip is within 5 cm of its circle at t = 6 s | ✅ |
+| `test_syntax_error_is_reported_with_its_line_and_holds` | The note names line 3, and every tick asks mjrt for the safe action | ✅ |
+| `test_runtime_error_stops_the_code_not_the_robot` | An error from t = 0.5 s holds the rest of the run | ✅ |
+| `test_endless_loop_hits_the_instruction_budget` (in `control()`), `test_endless_loop_in_the_file_itself` | `ran too long`, and the controller keeps answering | ✅ 2/2 |
+| `test_memory_is_capped` | A memory bomb gets `not enough memory` | ✅ |
+| `test_wrong_return_values` (3 cases) | A wrong count, an empty table or a string is reported, not sent | ✅ 3/3 |
+| `test_nan_reaches_mjrt_which_rejects_it` | NaN passes through to mjrt's own check | ✅ |
+| `test_no_files_no_os_no_loading` | `io`, `os`, `require`, `load`, `loadfile`, `dofile`, `string.dump` are all nil | ✅ |
+| `test_print_is_rate_limited` | `print()` every tick gives at most 5 lines a second | ✅ |
+| `test_fixed_code_is_picked_up`, `test_broken_update_keeps_the_running_code` | Hot reload takes good code and refuses bad code | ✅ 2/2 |
+| `test_model_names_reach_init` | `init(model)` sees joint, actuator and range names from the model | ✅ |
+
+On Linux (MuJoCo 4.1.0 as in CI, Lua 5.4.7) and on QNX: `deploy-qemu.sh --loopback`, December 12,
+**28 passed** (the 11 of section 5.3 and these 17).
+
+### 6.2 On QNX: the viewer and `scripts/demo.sh`
+
+| Check | How | Result |
+|---|---|---|
+| The playground runs | `ls /dev/mujoco`; `slmctl`; `pidin` | ✅ `playground` next to the two scenes; `mjrt-playground` and `ctl-playground` under SLM; `ctl_lua` at `35f` as uid 1001 |
+| Lua code edited in the viewer runs on QNX | Viewer, Run on QNX | ✅ the pendulum example swings up and holds at 3.142 rad |
+| A syntax error | Viewer and `demo.sh` | ✅ `lua error: controller.lua:1: 'end' expected near 'en' (still running the previous code)`; the line is highlighted in the editor |
+| A runtime error | Viewer and `demo.sh` | ✅ `SAFE ACTION ENGAGED: controller asked for it (it has no valid command)`; the fixed code takes control back (`safe action released`) |
+| A new model | Viewer (examples menu) and `demo.sh` | ✅ `model ok: arm (nq 2, nv 2, nu 2); mjrt restarts to run it`; SLM restarts mjrt with it, `ctl_lua` reconnects, the 3D view loads the new model |
+| A broken model | Viewer and `demo.sh` | ✅ `model error: XML parse error … Line number=1` (or MuJoCo's own message); the old model keeps running |
+| A timestep out of range | Viewer, `timestep="0.05"` | ✅ `model error: timestep 0.05 s is outside the playground's 1 .. 20 ms (1000 .. 50 Hz)` |
+| Kill, Hang, NaN, Crash, Escape on the playground | `demo.sh` and the viewer | ✅ as for the other scenes; after Kill, SLM restarted `ctl_lua` in 0.56 s and it reloaded the code |
+| Uploads only from loopback | `curl -X PUT` to the VM's own address, then through the tunnel | ✅ 403 from the network; through the tunnel: 404 for another name, 413 for 40 KB |
+| Your own C controller | `scripts/run-own.sh` with `controllers/ctl_template.c` and `models/play/arm.xml` | ✅ compiled with `qcc`, running as `ctl_own_mine` at `35f`, uid 1001; the `mine` tab appears in the viewer without reloading the page, and goes away after `--stop` |
+| Policy recorded with the Playground | `--secpol=open` image, `demo.sh --learn` and a redeploy | ✅ one addition: `allow_attach mjrt_t { /dev/mujoco/playground }`; review passes ([`qnx/secpol-qemu-x86_64/`](../qnx/secpol-qemu-x86_64)) |
+| The Playground under the enforced policy | `--secpol=secure` image, `demo.sh` | ✅ `ctl_lua` in `ctl_t__run`; the whole demo passes; hot reload still works after the lockdown; Escape from `ctl_lua`: `open(secret)=Permission denied open(/etc/passwd)=ALLOWED connect(net)=Operation not permitted`; stop and redeploy leave no process behind |
+
+The QNX run found one gap, now closed: mjrt accepted any timestep of at least 1 ms, so a typo
+(`5.002`) would have made a playground loop that ticks every 5 s. It now takes 1 to 20 ms.
+

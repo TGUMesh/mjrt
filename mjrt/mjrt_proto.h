@@ -36,6 +36,8 @@
 /* request flags */
 #define MJRT_REQ_NO_CTRL   0x1u   /* first message: just wait for the next tick */
 #define MJRT_REQ_HAS_NOTE  0x2u   /* note[] holds a message for mjrt's event log */
+#define MJRT_REQ_HOLD      0x4u   /* no valid command: the controller asks for the safe action
+                                     (ctl_lua does this while its Lua code has an error) */
 
 /* reply status bits */
 #define MJRT_ST_SAFE       0x1u   /* mjrt is applying the safe action */

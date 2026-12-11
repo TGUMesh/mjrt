@@ -13,6 +13,7 @@ permissions:
 
 env:
   MUJOCO_VERSION: "4.1.0"
+  LUA_VERSION: "v5.4.7"
 
 jobs:
   host:
@@ -44,7 +45,9 @@ jobs:
       - uses: actions/checkout@v5
       - name: MuJoCo headers
         run: git clone --depth 1 --branch "$MUJOCO_VERSION" https://github.com/google-deepmind/mujoco.git "$RUNNER_TEMP/mujoco"
-      - run: MUJOCO_INCLUDE="$RUNNER_TEMP/mujoco/include" sh tests/compile_check.sh
+      - name: Lua headers (ctl_lua)
+        run: git clone --depth 1 --branch "$LUA_VERSION" https://github.com/lua/lua.git "$RUNNER_TEMP/lua"
+      - run: MUJOCO_INCLUDE="$RUNNER_TEMP/mujoco/include" LUA_INCLUDE="$RUNNER_TEMP/lua" sh tests/compile_check.sh
 
   loopback:
     name: Controllers vs Python references (MuJoCo C library, port options)
@@ -71,10 +74,12 @@ jobs:
             -DMUJOCO_ENABLE_RPATH=OFF
           cmake --build "$RUNNER_TEMP/mujoco-build" -j "$(nproc)"
           cmake --install "$RUNNER_TEMP/mujoco-build"
+      - name: Lua source (ctl_lua, the Playground's controller)
+        run: git clone --depth 1 --branch "$LUA_VERSION" https://github.com/lua/lua.git "$RUNNER_TEMP/lua"
       - name: Build the loopback controllers (the controllers' own sources, unchanged)
         run: |
           cmake -S tests/loopback -B build-loopback -DCMAKE_BUILD_TYPE=Release \
-            -Dmujoco_DIR="$HOME/mujoco-install/lib/cmake/mujoco"
+            -Dmujoco_DIR="$HOME/mujoco-install/lib/cmake/mujoco" -DMJRT_LUA_DIR="$RUNNER_TEMP/lua"
           cmake --build build-loopback
       - uses: actions/setup-python@v6
         with:
@@ -83,7 +88,7 @@ jobs:
           cache-dependency-path: host/requirements.txt
       - run: pip install -r host/requirements.txt
       - name: Loopback tests
-        run: LOOPBACK_BIN=build-loopback LD_LIBRARY_PATH="$HOME/mujoco-install/lib" pytest -q tests/test_loopback.py
+        run: LOOPBACK_BIN=build-loopback LD_LIBRARY_PATH="$HOME/mujoco-install/lib" pytest -q tests/test_loopback.py tests/test_playground.py
 
   viewer:
     name: Viewer (TypeScript check and build)

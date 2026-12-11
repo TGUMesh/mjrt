@@ -30,11 +30,16 @@ void ctl_rt_setup(const char *who, int prio, int cpu);
  * safe state while it settles; the controller then takes over from rest. */
 void ctl_settle(const char *who, int ms);
 
-/* Open the controller endpoint and wait for the first tick. */
+/* Open the controller endpoint and wait for the first tick. Waits up to 10 s for
+ * the scene to appear (mjrt may be restarting, as the playground does on reload). */
 int  ctl_open(mjrt_client_t *c, const char *scene);
 
 /* Send this tick's command and block until the physics thread replies with the next state. */
 int  ctl_step(mjrt_client_t *c, const double *ctrl, int nu);
+
+/* Send no command this tick and ask mjrt for the scene's safe action instead
+ * (MJRT_REQ_HOLD); blocks until the next tick like ctl_step(). */
+int  ctl_hold(mjrt_client_t *c);
 
 /* Queue a line for mjrt's event log (sent with the next step). */
 void ctl_note(mjrt_client_t *c, const char *fmt, ...) __attribute__((format(printf, 2, 3)));

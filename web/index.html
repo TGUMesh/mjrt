@@ -44,6 +44,19 @@
       </section>
 
       <section class="strip">
+        <div class="card play-card" id="play-card" hidden>
+          <div class="card-head">
+            <div class="seg" role="tablist" aria-label="Playground files">
+              <button data-file="controller.lua" role="tab">controller.lua</button>
+              <button data-file="model.xml" role="tab">model.xml</button>
+            </div>
+            <select id="play-example" aria-label="Load an example"><option value="">Examples…</option></select>
+            <span class="play-status" id="play-status" data-kind="idle" role="status" aria-live="polite"></span>
+            <button class="ghost-btn" id="play-revert" title="Back to what QNX is running">Revert</button>
+            <button class="run-btn" id="play-run" title="Save and run on QNX (Ctrl+Enter)">Run on QNX</button>
+          </div>
+          <div class="play-editor"></div>
+        </div>
         <div class="card chart-card">
           <div class="card-head">
             <h2 id="chart-title">Signal</h2>

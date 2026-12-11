@@ -12,6 +12,15 @@
  *   GET  /api/s/<scene>/stream[?hz=30]  server-sent events, one "state" per frame
  *   POST /api/s/<scene>/cmd             body written to /dev/mujoco/<scene>/cmd
  *   POST /api/s/<scene>/push/<body>     body written to /dev/mujoco/<scene>/push/<body>
+ *   GET  /api/play/model.xml            the Playground's model, as mjrt runs it
+ *   PUT  /api/play/model.xml            saved as model.next.xml: "reload" on the playground's
+ *                                       cmd file makes mjrt check it and switch to it
+ *   GET  /api/play/controller.lua       the Playground's controller code
+ *   PUT  /api/play/controller.lua       saved; ctl_lua picks it up within half a second
+ *
+ * The two PUTs place code that runs on this target, so they are accepted only from
+ * 127.0.0.1: through the SSH tunnel the README uses (ssh -L 8080:127.0.0.1:8080), or
+ * from the target itself. From anywhere else they get 403 (docs/SECURITY.md).
  */
 #include <ctype.h>
 #include <dirent.h>
@@ -33,11 +42,13 @@
 #include <sys/utsname.h>
 
 #define MAX_CONN      64
-#define IN_MAX        16384
+#define IN_MAX        (48 * 1024)      /* request line, headers and body */
+#define PLAY_MAX      (32 * 1024)      /* a Playground file */
 #define OUT_BACKLOG   (512 * 1024)     /* drop SSE frames for clients this far behind */
 
 static const char *web_root = "/data/mjrt/web";
 static const char *mj_root = "/dev/mujoco";
+static const char *play_dir = "/data/mjrt/play";
 
 typedef struct {
     int    fd;
@@ -275,6 +286,73 @@ static void api_write(conn_t *c, const char *path, const char *body, size_t len)
     c->close_when_done = 1;
 }
 
+static int from_loopback(const conn_t *c)
+{
+    struct sockaddr_in peer;
+    socklen_t len = sizeof peer;
+    return getpeername(c->fd, (struct sockaddr *)&peer, &len) == 0 && peer.sin_family == AF_INET &&
+           ntohl(peer.sin_addr.s_addr) == INADDR_LOOPBACK;
+}
+
+/* The Playground's two files, in play_dir (-P). Fixed names only. */
+static void api_play(conn_t *c, const char *method, const char *name, const char *body, size_t len)
+{
+    int is_model = !strcmp(name, "model.xml");
+    if (!is_model && strcmp(name, "controller.lua") != 0) {
+        respond_text(c, 404, "Not Found", "the Playground has model.xml and controller.lua\n");
+        return;
+    }
+    char path[512], tmp[512];
+    if (!strcmp(method, "GET")) {
+        snprintf(path, sizeof path, "%s/%s", play_dir, name);
+        size_t n = 0;
+        int err = 0;
+        char *text = slurp(path, &n, &err);
+        if (!text) {
+            respond_errno(c, err);
+            return;
+        }
+        respond(c, 200, "OK", "text/plain; charset=utf-8", text, n);
+        free(text);
+        return;
+    }
+    if (strcmp(method, "PUT") != 0) {
+        respond_text(c, 405, "Method Not Allowed", "GET or PUT\n");
+        return;
+    }
+    if (!from_loopback(c)) {
+        respond_text(c, 403, "Forbidden",
+                     "the Playground takes code only from 127.0.0.1 (open the viewer through the SSH tunnel)\n");
+        return;
+    }
+    if (len > PLAY_MAX) {
+        respond_text(c, 413, "Payload Too Large", "a Playground file may be at most 32 KB\n");
+        return;
+    }
+    /* write a temporary file, then rename: readers never see half a file */
+    snprintf(path, sizeof path, "%s/%s", play_dir, is_model ? "model.next.xml" : "controller.lua");
+    snprintf(tmp, sizeof tmp, "%s/.%s.tmp", play_dir, name);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd == -1) {
+        respond_errno(c, errno);
+        return;
+    }
+    ssize_t w = write(fd, body, len);
+    int e = errno;
+    if (close(fd) == -1 && w >= 0) {
+        w = -1;
+        e = errno;
+    }
+    if (w != (ssize_t)len || rename(tmp, path) == -1) {
+        e = w != (ssize_t)len ? (w < 0 ? e : EIO) : errno;
+        unlink(tmp);
+        respond_errno(c, e);
+        return;
+    }
+    out_printf(c, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+    c->close_when_done = 1;
+}
+
 static void start_sse(conn_t *c, const char *scene, const char *query)
 {
     int hz = 30;
@@ -306,6 +384,10 @@ static void handle_request(conn_t *c, char *method, char *url, const char *body,
     }
     if (!strcmp(url, "/api/system")) {
         api_system(c);
+        return;
+    }
+    if (!strncmp(url, "/api/play/", 10)) {
+        api_play(c, method, url + 10, body, body_len);
         return;
     }
     /* /api/s/<scene>/<rest> */
@@ -372,11 +454,9 @@ static int try_parse(conn_t *c)
         respond_text(c, 400, "Bad Request", "bad request line\n");
         return 1;
     }
-    char body[1024];
-    size_t blen = content_length < sizeof body - 1 ? content_length : sizeof body - 1;
-    memcpy(body, c->in + header_len, blen);
-    body[blen] = '\0';
-    handle_request(c, method, url, body, blen);
+    char *body = c->in + header_len;
+    body[content_length] = '\0';           /* in[] has room: in_len < IN_MAX */
+    handle_request(c, method, url, body, content_length);
     return 1;
 }
 
@@ -424,13 +504,14 @@ static void send_frames(double t)
 int main(int argc, char **argv)
 {
     int port = 8080, opt;
-    while ((opt = getopt(argc, argv, "p:r:d:")) != -1) {
+    while ((opt = getopt(argc, argv, "p:r:d:P:")) != -1) {
         switch (opt) {
         case 'p': port = atoi(optarg); break;
         case 'r': web_root = optarg; break;
         case 'd': mj_root = optarg; break;
+        case 'P': play_dir = optarg; break;
         default:
-            fprintf(stderr, "usage: mjweb [-p port] [-r web_root] [-d /dev/mujoco]\n");
+            fprintf(stderr, "usage: mjweb [-p port] [-r web_root] [-d /dev/mujoco] [-P play_dir]\n");
             return EXIT_FAILURE;
         }
     }

@@ -23,6 +23,7 @@ const C = {
   phase: { ok: tok('--good'), safe: tok('--warning'), down: tok('--critical'), paused: tok('--text-faint') } as Record<Phase, string>,
 };
 const MONO = '11px ui-monospace, "Cascadia Mono", Consolas, monospace';
+const VALUE_FONT = '600 12px ui-monospace, "Cascadia Mono", Consolas, monospace';
 const SANS = '11px system-ui, -apple-system, "Segoe UI", sans-serif';
 
 /** Size the backing store to the element and return a context in CSS pixels. */
@@ -108,7 +109,10 @@ export class Timeline {
     const sig = this.signal;
     const { ctx, w, h } = fit(this.canvas);
     if (!sig || w < 80 || h < 60) return;
-    const L = 44, R = 70, T = 18, B = 36;
+    // room on the right for the latest value's label, at its widest
+    ctx.font = VALUE_FONT;
+    const R = Math.max(56, Math.ceil(ctx.measureText(sig.format(sig.min)).width) + 20);
+    const L = 44, T = 18, B = 36;
     const x0 = L, x1 = w - R, y0 = T, y1 = h - B;
     const X = (t: number) => x1 - ((now - t) / this.span) * (x1 - x0);
     const Y = (v: number) => y1 - ((Math.min(sig.max, Math.max(sig.min, v)) - sig.min) / (sig.max - sig.min)) * (y1 - y0);
@@ -183,7 +187,8 @@ export class Timeline {
     ctx.fillStyle = C.ink2;
     ctx.font = MONO;
     ctx.textBaseline = 'alphabetic';
-    for (let k = 0; k <= this.span; k += 5) {
+    const every = (x1 - x0) / this.span * 5 < 56 ? 10 : 5;    // seconds between labels: 10 when narrow
+    for (let k = 0; k <= this.span; k += every) {
       const x = x1 - (k / this.span) * (x1 - x0);
       ctx.textAlign = k === 0 ? 'right' : k === this.span ? 'left' : 'center';
       ctx.fillText(k === 0 ? 'now' : `−${k} s`, x, h - 6);
@@ -201,7 +206,7 @@ export class Timeline {
       ctx.arc(ex, ey, 4, 0, Math.PI * 2);
       ctx.fillStyle = C.series;
       ctx.fill();
-      ctx.font = '600 12px ui-monospace, "Cascadia Mono", Consolas, monospace';
+      ctx.font = VALUE_FONT;
       ctx.fillStyle = C.ink;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';

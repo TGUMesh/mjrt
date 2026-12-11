@@ -64,6 +64,61 @@ Both columns are as they came out on QNX 8.0 in QEMU (December 10, 2026), with a
 by `secpolgenerate` and enforced with `--secpol=secure`
 ([`TEST_RESULTS.md`](TEST_RESULTS.md#5-on-qnx-80)); neither is faked by the viewer.
 
+## The Playground
+
+The Playground (README, "Build your own") takes a model and code from a browser and runs both on
+the target, so it gets its own rules on top of the five layers.
+
+**Who can upload.** mjweb serves the viewer on every interface, but it accepts uploads
+(`PUT /api/play/model.xml` and `PUT /api/play/controller.lua`) only from a peer at `127.0.0.1`
+(`from_loopback()` in [`mjweb/mjweb.c`](../mjweb/mjweb.c), with `getpeername()`). The SSH tunnel
+arrives from there, so uploading takes an SSH login to the target, which already means root. From
+any other address mjweb answers 403, and the view stays read-only. Only those two names exist (any
+other gets 404), each at most 32 KB (larger gets 413). mjweb writes them as `qnxuser` into
+`/data/mjrt/play`, to a temporary file and then a rename, so a reader never sees half a file.
+Checked on QNX in QEMU on December 12, 2026: a PUT to the VM's network address got 403, an unknown
+name 404, and 40 KB got 413.
+
+**The model** is compiled by mjrt, which runs as root, so mjrt checks the text before MuJoCo sees
+it (`mjrt_reload()` in [`mjrt/main.c`](../mjrt/main.c)):
+- no `<include>` and no attribute whose name starts with `file`. Otherwise a model could name
+  `/data/mjrt/secret.txt` as a mesh or height field and have root read it;
+- at most 64 KB;
+- after compiling, the controller protocol's limits and a timestep of 1 to 20 ms.
+
+A model that fails any check is reported in the event log and changes nothing. One that passes
+replaces `model.xml`, and mjrt exits for SLM to restart it. If MuJoCo's parser itself crashed
+on some input, SLM would restart mjrt with the old model, since the new one is only renamed into
+place after it compiled.
+
+**The code** runs in `ctl_lua`, which has every layer of the table above:
+- it is a separate process, started by SLM as `user1`;
+- it is held to the same deadlines, NaN checks and watchdog;
+- under a policy it is locked into `ctl_t__run`.
+
+Inside it, Lua is a second sandbox ([`controllers/ctl_lua.c`](../controllers/ctl_lua.c)):
+- only the `base`, `coroutine`, `math`, `string` and `table` libraries: no `io`, `os`,
+  `package`, `require`, `load`, `loadfile` or `dofile`, and source text only, no bytecode;
+- at most 16 MB of memory per Lua state;
+- an instruction budget for each call, so `while true do end` becomes an error, not a hang;
+- `print()` limited to 5 lines a second in the event log.
+
+An error stops the code, not the robot: `ctl_lua` reports it with its line number and asks mjrt
+for the safe action (`MJRT_REQ_HOLD`) until the code is fixed.
+[`tests/test_playground.py`](../tests/test_playground.py) checks each of these limits, with
+`ctl_lua` running on QNX.
+
+**With the security policy.** Recording the Playground (the demo now uploads good and broken
+Lua, swaps models and has one rejected) added a single rule: `mjrt_t` may attach
+`/dev/mujoco/playground`. `ctl_lua` needed nothing new. After the lockdown it still rereads
+`controller.lua`, a world-readable file on the public filesystem channel. On the enforcing image
+its Escape gives the same result as the other controllers: the secret file and the network are
+refused, and `/etc/passwd` is readable.
+
+**`scripts/run-own.sh`** is different: it starts your mjrt and controller from the shell, not
+through SLM, without the policy's types, and nothing restarts them. Use it on the plain image while
+developing, and add a component to `qnx/slm-mjrt.xml` (and record the policy) for anything you keep.
+
 ## Phase A: user IDs only
 
 Works on any image:

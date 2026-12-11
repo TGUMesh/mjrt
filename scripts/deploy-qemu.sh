@@ -12,7 +12,8 @@
 #   --no-start      copy only
 #   --tests         also copy build/mujoco-tests-<arch> to /data/mujoco-tests (run qnxtests.sh there)
 #   --loopback      run the controllers' loopback tests on the target against the Python reference
-#                   here (tests/test_loopback.py, with the .venv from scripts/setup-wsl.sh);
+#                   here (tests/test_loopback.py), and ctl_lua's Playground tests on the target
+#                   (tests/test_playground.py), with the .venv from scripts/setup-wsl.sh;
 #                   results in build/loopback-qnx-<arch>.txt
 #   --tunnel        finally forward localhost:8080 to the target's mjweb (Ctrl-C to stop).
 #                   On WSL, http://localhost:8080 then works in the Windows browser too.
@@ -91,7 +92,8 @@ if [ "$LOOPBACK" = 1 ]; then
     OUT=$REPO/build/loopback-qnx-$ARCH.txt
     echo "loopback tests: controllers on $IP, Python reference here -> $OUT"
     if ! LOOPBACK_SSH="${SSH[*]} root@$IP" LOOPBACK_BIN=/data/mjrt/tests \
-            "$PY" -m pytest -v -p no:cacheprovider "$REPO/tests/test_loopback.py" 2>&1 | tee "$OUT"; then
+            "$PY" -m pytest -v -p no:cacheprovider "$REPO/tests/test_loopback.py" \
+            "$REPO/tests/test_playground.py" 2>&1 | tee "$OUT"; then
         echo "warning: loopback tests failed on the target (see $OUT)" >&2
     fi
 fi

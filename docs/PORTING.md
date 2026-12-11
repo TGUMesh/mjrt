@@ -159,6 +159,14 @@ only (no `sed` or `grep` needed on minimal images):
   (`mj_step`) does not allocate. mjrt locks its memory with `mlockall()` after loading the model,
   so the physics loop never takes a page fault.
 
+## Lua for the Playground
+
+`ctl_lua` embeds [Lua 5.4.7](https://www.lua.org) (MIT), cloned at its `v5.4.7` tag by
+`build-all.sh`. It needed no port: [`cmake/lua.cmake`](../cmake/lua.cmake) builds the core and
+the five libraries the sandbox opens as a static library with `qcc`, as C11 with GNU
+extensions, without `LUA_USE_POSIX` or `LUA_USE_DLOPEN`, since the sandbox uses neither.
+The same file builds it on Linux for the loopback tests.
+
 ## What is verified where
 
 | Check | Where | Result |
@@ -170,7 +178,7 @@ only (no `sed` or `grep` needed on minimal images):
 | All project C code compiles (`-Wall -Wextra`, no warnings) | Linux GCC 12.2 against stand-in QNX headers | ✅ syntax and types only |
 | MuJoCo, mjrt, controllers and mjweb build with SDP 8.0 (x86_64) | WSL Ubuntu 24.04 | ✅ |
 | MuJoCo's unit tests on QNX | QNX 8.0, QEMU x86_64, 6 GB | ✅ 66/66 programs; 3,335 passed, 0 failed, 2 skipped |
-| aarch64le build | SDP 8.0 | ⏳ (stretch goal) |
+| aarch64le build: MuJoCo, its 83 test programs, mjrt, controllers, mjweb | SDP 8.0, `build-all.sh --arch aarch64le --tests` | ✅ builds (`ELF 64-bit LSB pie executable, ARM aarch64 … ldqnx-64.so.2`); ⏳ not run: no aarch64 QNX target here |
 
 ## Sources
 

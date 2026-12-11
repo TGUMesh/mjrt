@@ -1,0 +1,45 @@
+<!--
+  mjrt Playground example: a pendulum with a weak motor.
+  Copyright 2026 The mjrt authors. Licensed under the Apache License, Version 2.0.
+
+  Hinge angle 0 = hanging straight down, pi = upright. The motor gives at most 1 N m,
+  less than gravity's 2.7 N m on the arm held level, so it cannot lift the pendulum
+  straight up: the controller has to pump energy in by swinging (pendulum.lua).
+-->
+<mujoco model="pendulum">
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.002" integrator="implicitfast"/>
+
+  <asset>
+    <texture name="grid" type="2d" builtin="checker" rgb1="0.16 0.18 0.22" rgb2="0.12 0.13 0.16" width="512" height="512" mark="edge" markrgb="0.25 0.28 0.33"/>
+    <material name="grid" texture="grid" texrepeat="6 6" reflectance="0.1"/>
+    <material name="frame" rgba="0.10 0.11 0.13 1"/>
+    <material name="arm" rgba="0.72 0.75 0.80 1"/>
+    <material name="accent" rgba="1.0 0.42 0.12 1"/>
+  </asset>
+
+  <default>
+    <geom contype="0" conaffinity="0"/>
+  </default>
+
+  <worldbody>
+    <light pos="0 -1 3" dir="0 0.3 -1" diffuse="0.8 0.8 0.8"/>
+    <geom name="floor" type="plane" size="0 0 0.05" material="grid"/>
+    <geom name="post" type="cylinder" fromto="0 0.06 0 0 0.06 1.0" size="0.025" material="frame"/>
+    <body name="arm" pos="0 0 1.0">
+      <joint name="hinge" type="hinge" axis="0 1 0" damping="0.01"/>
+      <geom name="axle" type="cylinder" fromto="0 -0.03 0 0 0.06 0" size="0.03" mass="0" material="frame"/>
+      <geom name="rod" type="capsule" fromto="0 0 0 0 0 -0.5" size="0.012" mass="0.1" material="arm"/>
+      <geom name="bob" type="sphere" pos="0 0 -0.5" size="0.05" mass="0.5" material="accent"/>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <motor name="motor" joint="hinge" gear="1" ctrlrange="-1 1"/>
+  </actuator>
+
+  <sensor>
+    <jointpos name="angle" joint="hinge"/>
+    <jointvel name="speed" joint="hinge"/>
+  </sensor>
+</mujoco>

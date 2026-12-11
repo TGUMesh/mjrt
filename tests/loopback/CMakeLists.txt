@@ -6,6 +6,8 @@
 #   cmake -S tests/loopback -B build-loopback -Dmujoco_DIR=<mujoco install>/lib/cmake/mujoco
 #   cmake --build build-loopback
 #   LOOPBACK_BIN=build-loopback pytest tests/test_loopback.py
+#
+# With -DMJRT_LUA_DIR=<Lua 5.4.7 source> it also builds loopback_lua (controllers/ctl_lua.c).
 cmake_minimum_required(VERSION 3.16)
 project(mjrt_loopback C)
 
@@ -24,3 +26,15 @@ foreach(ctl quadruped policy)
   target_compile_options(loopback_${ctl} PRIVATE -Wall -Wextra)
   target_link_libraries(loopback_${ctl} PRIVATE mujoco::mujoco m)
 endforeach()
+
+set(MJRT_LUA_DIR "" CACHE PATH "Lua 5.4 source tree: also build loopback_lua")
+if(MJRT_LUA_DIR)
+  include(${MJRT_ROOT}/cmake/lua.cmake)
+  add_executable(loopback_lua ${MJRT_ROOT}/controllers/ctl_lua.c ctl_loopback.c)
+  target_include_directories(loopback_lua PRIVATE ${MJRT_ROOT}/controllers)
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "QNX")
+    target_include_directories(loopback_lua PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/compat)
+  endif()
+  target_compile_options(loopback_lua PRIVATE -Wall -Wextra)
+  target_link_libraries(loopback_lua PRIVATE mujoco::mujoco mjrt_lua m)
+endif()

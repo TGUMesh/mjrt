@@ -165,6 +165,7 @@ static int mj_open(resmgr_context_t *ctp, io_open_t *msg, iofunc_attr_t *handle,
         g.ctl_pid = ctp->info.pid;
         g.ctl_fresh = 0;
         g.ctl_bad = 0;
+        g.ctl_hold = 0;
         g.ctl_missed = 0;
         g.ctl_heard = 0;
         g.ctl_silent = 0;
@@ -329,6 +330,10 @@ static int do_command(char *line)
         g.paused = 0;
     } else if (!strcasecmp(verb, "safe")) {
         g.force_safe = arg && !strcasecmp(arg, "on");
+    } else if (!strcasecmp(verb, "reload")) {
+        /* playground only (-R): mjrt_reload() logs what happened itself */
+        pthread_mutex_unlock(&g.lock);
+        return mjrt_reload();
     } else if (!strcasecmp(verb, "stats") && arg && !strcasecmp(arg, "reset")) {
         memset(&g.stats, 0, sizeof g.stats);
     } else if (!strcasecmp(verb, "fault") && arg) {
@@ -453,7 +458,12 @@ static int mj_msg(resmgr_context_t *ctp, io_msg_t *msg, struct mj_ocb *ocb)
         pthread_mutex_unlock(&g.lock);
         return EBUSY;                      /* one outstanding step per controller */
     }
-    if (!(req.flags & MJRT_REQ_NO_CTRL)) {
+    if (req.flags & MJRT_REQ_HOLD) {
+        g.ctl_hold = 1;                    /* alive, but no command: safe action */
+        g.ctl_fresh = 0;
+        g.ctl_bad = 0;
+    } else if (!(req.flags & MJRT_REQ_NO_CTRL)) {
+        g.ctl_hold = 0;
         ok = (int)req.nu == g.nu;
         for (int i = 0; ok && i < g.nu; i++) {
             ok = isfinite(req.ctrl[i]);
@@ -512,6 +522,7 @@ static int mj_close_ocb(resmgr_context_t *ctp, void *reserved, struct mj_ocb *oc
         g.ctl_pid = 0;
         g.ctl_fresh = 0;
         g.ctl_bad = 0;
+        g.ctl_hold = 0;
         g.ctl_missed = 0;
         g.ctl_rcvid = 0;
         pthread_mutex_unlock(&g.lock);

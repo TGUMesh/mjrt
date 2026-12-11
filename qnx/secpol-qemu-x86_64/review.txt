@@ -6,7 +6,7 @@ ok   ctl_t__run has no rules: the connection to mjrt it already holds, nothing e
 
 rules that mention mjrt_t (5), read them before using this policy:
   allow ctl_t self:ability { nonroot mem_lock prot_exec map_fixed channel_connect:mjrt_t settypeid:ctl_t__run };
-  allow_attach mjrt_t { /dev/mujoco/cartpole /dev/mujoco/quadruped };
+  allow_attach mjrt_t { /dev/mujoco/cartpole /dev/mujoco/playground /dev/mujoco/quadruped };
   allow mjrt_t self:ability { pathspace mem_lock prot_exec signal:9 map_fixed public_channel channel_connect:slogger_t };
   allow mjweb_t self:ability { nonroot prot_exec map_fixed channel_connect:io_sock_t,mjrt_t network/jailroot };
   allow user_root_t self:ability { spawn_setuid:1000-1001 setgid:0 pathspace spawn prot_exec pgrp map_fixed child_newapp public_channel xprocess_query:20-22,24-25,29-30,33-34,37-38,43-44,47-48,1000-1001 channel_connect:slogger_t,devb_t,random_t,pipe_t,user_root_t,mjrt_t settypeid:mjrt_t,ctl_t,mjweb_t iofunc/chown };

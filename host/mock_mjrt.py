@@ -6,7 +6,9 @@ missed deadlines, watchdog, SLM-style restarts, fault injection) and serves
 the same HTTP API as mjweb/mjweb.c.
 
 It is a development tool only. /api/system reports "mock": true and the viewer
-shows a MOCK badge; none of its timing numbers say anything about QNX.
+shows a MOCK badge; none of its timing numbers say anything about QNX. Its
+Playground accepts and checks models like mjrt -R does, but does not run the Lua
+code (that happens on QNX, in ctl_lua): the safe action stays on.
 
     PYTHONPATH=host python host/mock_mjrt.py [--port 8080] [--web web/dist]
 
@@ -18,7 +20,10 @@ import argparse
 import json
 import math
 import mimetypes
+import os
 import platform
+import re
+import shutil
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -147,7 +152,9 @@ class Scene:
         self.m = mujoco.MjModel.from_xml_path(str(xml))
         self.d = mujoco.MjData(self.m)
         self.rate_hz = 1.0 / self.m.opt.timestep
-        self.init_key = self.m.key(key).id
+        # a named keyframe; with none, the first keyframe if any (as mjrt -R does), else qpos0
+        self.init_key = self.m.key(key).id if key else (0 if self.m.nkey else -1)
+        self.stopped = False
         self.safe_gain = safe_gain
         self.make_proc = make_proc
         self.events = Events()
@@ -178,8 +185,7 @@ class Scene:
         self.fault_note = ""
         self.stats_reset()
 
-        mujoco.mj_resetDataKeyframe(self.m, self.d, self.init_key)
-        mujoco.mj_forward(self.m, self.d)
+        self.reset_to(self.init_key)
         self.publish()
         self.event(f"mjrt started: MuJoCo {mujoco.mj_versionString()}, model {self.model_name()} "
                    f"(nq {self.m.nq}, nv {self.m.nv}, nu {self.m.nu})")
@@ -187,6 +193,13 @@ class Scene:
         self.event(f"physics running: {self.rate_hz:.1f} Hz (MOCK: a Python thread on the host, not QNX)")
 
     # -------------------------------------------------------------- helpers
+    def reset_to(self, key: int) -> None:
+        if key >= 0:
+            mujoco.mj_resetDataKeyframe(self.m, self.d, key)
+        else:
+            mujoco.mj_resetData(self.m, self.d)
+        mujoco.mj_forward(self.m, self.d)
+
     def model_name(self) -> str:
         return bytes(self.m.names).split(b"\0")[0].decode()
 
@@ -242,14 +255,13 @@ class Scene:
         with self.lock:
             if self.reset_pending:
                 key = self.reset_key if self.reset_key >= 0 else self.init_key
-                mujoco.mj_resetDataKeyframe(m, d, key)
-                mujoco.mj_forward(m, d)
+                self.reset_to(key)
                 self.pushes.clear()
                 self.epoch += 1
                 self.reset_pending, self.reset_key = False, -1
-                self.event(f"reset (epoch {self.epoch}) to keyframe {m.key(key).name}")
+                self.event(f"reset (epoch {self.epoch})" + (f" to keyframe {m.key(key).name}" if key >= 0 else ""))
 
-            if self.proc is None and time.monotonic() >= self.respawn_at:
+            if self.proc is None and self.make_proc is not None and time.monotonic() >= self.respawn_at:
                 self.connect()
 
             # the controller answers from the state published by the previous tick
@@ -341,7 +353,7 @@ class Scene:
     def run(self) -> None:
         period = 1.0 / self.rate_hz
         due = time.perf_counter()
-        while True:
+        while not self.stopped:
             now = time.perf_counter()
             if now < due:
                 time.sleep(min(due - now, 0.002))
@@ -371,6 +383,8 @@ class Scene:
                 self.force_safe = bool(arg and arg.lower() == "on")
             elif verb == "stats" and arg == "reset":
                 self.stats_reset()
+            elif verb == "reload":
+                return play_reload(self)
             elif verb == "fault" and arg:
                 a = arg.lower()
                 if a in ("kill", "crash") and self.proc is None:
@@ -490,6 +504,53 @@ class Scene:
 
 SCENES: dict[str, Scene] = {}
 WEB_ROOT: Path | None = None
+PLAY_DIR = ROOT / "build" / "mock-play"
+PLAY_FILES = {"model.xml", "controller.lua"}
+
+
+def play_scene() -> Scene:
+    sc = Scene("playground", PLAY_DIR / "model.xml", "", 1.0, None)
+    sc.event("MOCK: this host does not run the Lua code (on QNX, ctl_lua does); the safe action stays on")
+    threading.Thread(target=sc.run, name="physics-playground", daemon=True).start()
+    return sc
+
+
+def play_reload(sc: Scene) -> int:
+    """mjrt_reload() in mjrt/main.c: check model.next.xml, make it model.xml, restart."""
+    nxt = PLAY_DIR / "model.next.xml"
+    if sc.name != "playground" or not nxt.exists():
+        sc.event("model error: no new model to load")
+        return 400
+    text = nxt.read_text(errors="replace")
+    if re.search(r"file[a-z]*\s*=", text) or "<include" in text:
+        sc.event("model error: playground models must be self-contained (no file= attributes, no <include>)")
+        return 400
+    try:
+        m = mujoco.MjModel.from_xml_path(str(nxt))
+    except ValueError as e:
+        sc.event("model error: " + " ".join(str(e).split()))
+        return 400
+    if m.nq > 64 or m.nv > 64 or m.nu > 32 or m.nsensordata > 64:
+        sc.event(f"model error: too large for the controller protocol: nq {m.nq} nv {m.nv} nu {m.nu} "
+                 f"nsensordata {m.nsensordata} (limits 64 64 32 64)")
+        return 400
+    if not 0.001 - 1e-12 <= m.opt.timestep <= 0.02 + 1e-12:
+        sc.event(f"model error: timestep {m.opt.timestep:g} s is outside the playground's 1 .. 20 ms "
+                 f"(1000 .. 50 Hz)")
+        return 400
+    os.replace(nxt, PLAY_DIR / "model.xml")
+    name = bytes(m.names).split(b"\0")[0].decode()
+    sc.event(f"model ok: {name} (nq {m.nq}, nv {m.nv}, nu {m.nu}); mjrt restarts to run it")
+
+    def restart():
+        time.sleep(0.1)
+        sc.event("restarting with the new model")
+        sc.stopped = True
+        SCENES.pop("playground", None)
+        time.sleep(SLM_RESPAWN_S)                 # SLM starts it again
+        SCENES["playground"] = play_scene()
+    threading.Thread(target=restart, daemon=True).start()
+    return 204
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -522,6 +583,8 @@ class Handler(BaseHTTPRequestHandler):
             doc = {"sysname": platform.system(), "release": platform.release(), "version": "",
                    "machine": platform.machine(), "nodename": "host", "mock": True}
             return self.reply(200, json.dumps(doc).encode(), "application/json")
+        if path.startswith("/api/play/"):
+            return self.play("GET")
         if path == "/api/scenes":
             return self.reply(200, json.dumps(list(SCENES)).encode(), "application/json")
         if path.startswith("/api/s/"):
@@ -538,6 +601,28 @@ class Handler(BaseHTTPRequestHandler):
             body = sc.text_file(rest)
             return self.reply(200, body) if body is not None else self.reply(404, b"no such file\n")
         return self.static(path)
+
+    def play(self, method: str) -> None:
+        name = urlparse(self.path).path[len("/api/play/"):]
+        if name not in PLAY_FILES:
+            return self.reply(404, b"the Playground has model.xml and controller.lua\n")
+        if method == "GET":
+            return self.reply(200, (PLAY_DIR / name).read_bytes())
+        if self.client_address[0] != "127.0.0.1":
+            return self.reply(403, b"the Playground takes code only from 127.0.0.1\n")
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 32 * 1024:
+            return self.reply(413, b"a Playground file may be at most 32 KB\n")
+        target = PLAY_DIR / ("model.next.xml" if name == "model.xml" else name)
+        tmp = PLAY_DIR / f".{name}.tmp"
+        tmp.write_bytes(self.rfile.read(n))
+        os.replace(tmp, target)
+        self.reply(204)
+
+    def do_PUT(self) -> None:
+        if urlparse(self.path).path.startswith("/api/play/"):
+            return self.play("PUT")
+        self.reply(405, b"PUT is for /api/play/ only\n")
 
     def do_POST(self) -> None:
         n = int(self.headers.get("Content-Length") or 0)
@@ -599,6 +684,11 @@ def main() -> None:
                                lambda: PolicyProc(params))
     for sc in SCENES.values():
         threading.Thread(target=sc.run, name=f"physics-{sc.name}", daemon=True).start()
+    PLAY_DIR.mkdir(parents=True, exist_ok=True)
+    for name, src in (("model.xml", "pendulum.xml"), ("controller.lua", "pendulum.lua")):
+        if not (PLAY_DIR / name).exists():
+            shutil.copy(ROOT / "models" / "play" / src, PLAY_DIR / name)
+    SCENES["playground"] = play_scene()
 
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     srv.daemon_threads = True

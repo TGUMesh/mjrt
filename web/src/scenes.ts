@@ -79,6 +79,26 @@ export const SCENES: Record<string, SceneMeta> = {
     },
     camera: { position: [0, -3.8, 0.42], target: [0, 0, 0.02] },
   },
+  playground: {
+    title: 'Playground',
+    controller: 'ctl_lua',
+    description:
+      'Your model and your Lua code, running on QNX: ctl_lua runs control() every physics tick in a sandbox (no files, no network, capped memory and time). If the code fails, mjrt takes over.',
+    safeAction: 'joint damping: the joints slow down and stop',
+    safeShort: 'damping',
+    safeVerb: 'damps every joint, so the model slows down and stops',
+    push: { nudge: 4, max: 10 },
+    signal: {
+      title: 'First joint, qpos[1]',
+      unit: 'rad',
+      min: -3.5,
+      max: 3.5,
+      ticks: [-3, -1.5, 0, 1.5, 3],
+      value: (s) => s.qpos[0] ?? 0,
+      format: (v) => `${v.toFixed(3)} rad`,
+    },
+    camera: { position: [0.25, -3.9, 1.0], target: [0.15, 0, 0.4] },
+  },
 };
 
 export function metaFor(name: string): SceneMeta {

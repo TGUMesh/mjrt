@@ -4,8 +4,15 @@
  *
  *   mjrt -m /data/mjrt/models/quadruped.xml -k stand -s damp:4 -c 1
  *   mjrt -m /data/mjrt/models/cartpole.xml  -k down  -s damp:5 -c 1
+ *   mjrt -m /data/mjrt/play/model.xml -n playground -R /data/mjrt/play/model.next.xml
+ *
+ * -R makes the scene a playground: "echo reload > /dev/mujoco/<scene>/cmd" checks
+ * the model waiting at the -R path and, if MuJoCo compiles it and it fits, makes
+ * it the model and restarts mjrt (through SLM) to run it. A playground starts, and
+ * resets, to the model's first keyframe if it has one.
  */
 #include <errno.h>
+#include <fcntl.h>
 #include <libgen.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,7 +28,8 @@ static void usage(void)
 {
     fprintf(stderr,
             "usage: mjrt -m model.xml [-n scene] [-k keyframe] [-r rate_hz] [-p prio] [-c cpu]\n"
-            "            [-s damp:<gain>|zero|hold] [-M max_missed_ticks] [-W watchdog_ms] [-v]\n"
+            "            [-s damp:<gain>|zero|hold] [-M max_missed_ticks] [-W watchdog_ms]\n"
+            "            [-R next_model.xml] [-v]\n"
             "Serves the simulation at " MJRT_ROOT "/<scene> (default scene: model file name).\n");
     exit(EXIT_FAILURE);
 }
@@ -42,6 +50,105 @@ static int parse_safe(const char *spec)
         return 0;
     }
     return -1;
+}
+
+/* Whether a compiled model fits mjrt: the fixed-size controller messages, and for a
+ * playground (-R) a timestep of 1 to 20 ms, so a typo can make the physics thread run
+ * neither at 100 kHz nor at 0.2 Hz. Returns 0, or -1 with the reason in why. */
+static int model_fits(const mjModel *m, char *why, size_t n)
+{
+    if (m->nq > MJRT_MAX_Q || m->nv > MJRT_MAX_V || m->nu > MJRT_MAX_U || m->nsensordata > MJRT_MAX_S) {
+        snprintf(why, n, "too large for the controller protocol: nq %d nv %d nu %d nsensordata %d "
+                 "(limits %d %d %d %d)", (int)m->nq, (int)m->nv, (int)m->nu, (int)m->nsensordata,
+                 MJRT_MAX_Q, MJRT_MAX_V, MJRT_MAX_U, MJRT_MAX_S);
+        return -1;
+    }
+    /* written so that NaN fails too */
+    if (g.cfg.next_path && !(m->opt.timestep >= 0.001 - 1e-12 && m->opt.timestep <= 0.02 + 1e-12)) {
+        snprintf(why, n, "timestep %g s is outside the playground's 1 .. 20 ms (1000 .. 50 Hz)",
+                 m->opt.timestep);
+        return -1;
+    }
+    return 0;
+}
+
+/* A playground model must not name other files: mjrt runs as root, and the model
+ * text comes from the viewer. Rejects <include> and any attribute whose name starts
+ * with "file" (file=, and a cube texture's fileright= ... fileback=). */
+static int names_files(const char *text)
+{
+    for (const char *p = text; (p = strstr(p, "file")) != NULL; p += 4) {
+        const char *q = p + 4;
+        while (*q >= 'a' && *q <= 'z') q++;
+        while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
+        if (*q == '=') return 1;
+    }
+    return strstr(text, "<include") != NULL;
+}
+
+static void one_line(char *s)
+{
+    for (char *p = s; *p; p++) {
+        if (*p == '\n' || *p == '\r' || *p == '\t') *p = ' ';
+    }
+    size_t n = strlen(s);
+    while (n && s[n - 1] == ' ') s[--n] = '\0';
+}
+
+int mjrt_reload(void)
+{
+    enum { TEXT_MAX = 64 * 1024 };
+    char err[1024] = "";
+    if (!g.cfg.next_path) {
+        event("reload: this scene is not a playground (no -R)");
+        return EPERM;
+    }
+    char *text = malloc(TEXT_MAX + 1);
+    int fd = open(g.cfg.next_path, O_RDONLY);
+    ssize_t n = fd == -1 || !text ? -1 : read(fd, text, TEXT_MAX + 1);
+    int e = !text ? ENOMEM : errno;
+    if (fd != -1) close(fd);
+    if (n < 0 || n > TEXT_MAX) {
+        free(text);
+        if (n > TEXT_MAX) {
+            event("model error: larger than 64 KB");
+            return EFBIG;
+        }
+        event("model error: cannot read %s: %s", g.cfg.next_path, strerror(e));
+        return e;
+    }
+    text[n] = '\0';
+    int refs = names_files(text);
+    free(text);
+    if (refs) {
+        event("model error: playground models must be self-contained (no file= attributes, no <include>)");
+        return EINVAL;
+    }
+    mjModel *m = mj_loadXML(g.cfg.next_path, NULL, err, sizeof err);
+    if (!m) {
+        one_line(err);
+        event("model error: %s", err);
+        return EINVAL;
+    }
+    int fits = model_fits(m, err, sizeof err);
+    int nq = (int)m->nq, nv = (int)m->nv, nu = (int)m->nu;
+    char name[64];
+    snprintf(name, sizeof name, "%s", m->names);
+    mj_deleteModel(m);
+    if (fits != 0) {
+        event("model error: %s", err);
+        return EINVAL;
+    }
+    if (rename(g.cfg.next_path, g.cfg.model_path) == -1) {
+        e = errno;
+        event("model error: cannot replace %s: %s", g.cfg.model_path, strerror(e));
+        return e;
+    }
+    event("model ok: %s (nq %d, nv %d, nu %d); mjrt restarts to run it", name, nq, nv, nu);
+    pthread_mutex_lock(&g.lock);
+    g.exit_tick = g.tick + (uint64_t)(g.cfg.rate_hz / 10.0) + 1;     /* ~0.1 s: let readers see it */
+    pthread_mutex_unlock(&g.lock);
+    return EOK;
 }
 
 static char *scene_from_path(const char *path)
@@ -68,7 +175,7 @@ int main(int argc, char **argv)
     g.cfg.safe = SAFE_DAMP;
     g.cfg.safe_gain = 4.0;
 
-    while ((opt = getopt(argc, argv, "m:n:k:r:p:c:s:M:W:v")) != -1) {
+    while ((opt = getopt(argc, argv, "m:n:k:r:p:c:s:M:W:R:v")) != -1) {
         switch (opt) {
         case 'm': g.cfg.model_path = optarg; break;
         case 'n': g.cfg.scene = optarg; break;
@@ -79,6 +186,7 @@ int main(int argc, char **argv)
         case 's': if (parse_safe(optarg) != 0) usage(); break;
         case 'M': g.cfg.max_missed = atoi(optarg); break;
         case 'W': g.cfg.watchdog_ms = atoi(optarg); break;
+        case 'R': g.cfg.next_path = optarg; break;
         case 'v': g.cfg.verbose = 1; break;
         default:  usage();
         }
@@ -108,9 +216,8 @@ int main(int argc, char **argv)
     g.nu = (int)g.m->nu;
     g.nbody = (int)g.m->nbody;
     g.nsensordata = (int)g.m->nsensordata;
-    if (g.nq > MJRT_MAX_Q || g.nv > MJRT_MAX_V || g.nu > MJRT_MAX_U || g.nsensordata > MJRT_MAX_S) {
-        fprintf(stderr, "mjrt: model too large for the controller protocol (nq %d nv %d nu %d nsensordata %d)\n",
-                g.nq, g.nv, g.nu, g.nsensordata);
+    if (model_fits(g.m, err, sizeof err) != 0) {
+        fprintf(stderr, "mjrt: %s: %s\n", g.cfg.model_path, err);
         return EXIT_FAILURE;
     }
     if (g.cfg.rate_hz <= 0.0) {
@@ -121,6 +228,9 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
     g.init_key = g.cfg.init_key ? mj_name2id(g.m, mjOBJ_KEY, g.cfg.init_key) : -1;
+    if (!g.cfg.init_key && g.cfg.next_path && g.m->nkey > 0) {
+        g.init_key = 0;                       /* playground: the model's first keyframe */
+    }
     if (g.cfg.init_key && g.init_key < 0) {
         fprintf(stderr, "mjrt: no keyframe named '%s'\n", g.cfg.init_key);
         return EXIT_FAILURE;

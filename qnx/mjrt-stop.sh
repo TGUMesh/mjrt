@@ -10,11 +10,11 @@ if [ -f "$PIDFILE" ]; then
     rm -f "$PIDFILE"
 fi
 i=0
-while [ -e /dev/mujoco/quadruped ] || [ -e /dev/mujoco/cartpole ]; do
+while [ -e /dev/mujoco/quadruped ] || [ -e /dev/mujoco/cartpole ] || [ -e /dev/mujoco/playground ]; do
     i=$((i + 1))
     if [ $i -gt 50 ]; then
         # SLM gone but processes left over: stop them by name (these names are ours alone)
-        slay -f -s SIGKILL ctl_quadruped ctl_policy mjweb mjrt 2>/dev/null
+        slay -f -s SIGKILL ctl_quadruped ctl_policy ctl_lua mjweb mjrt 2>/dev/null
         break
     fi
     sleep 0.1

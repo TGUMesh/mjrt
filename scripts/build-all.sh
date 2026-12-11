@@ -49,6 +49,7 @@ cd "$WS"
 [ -d build-files ] || git clone --depth 1 https://github.com/qnx-ports/build-files.git
 [ -d muslflt ] || git clone --depth 1 https://github.com/qnx-ports/muslflt.git
 [ -d mujoco ] || git clone --depth 1 --branch 4.1.0 https://github.com/google-deepmind/mujoco.git
+[ -d lua ] || git clone --depth 1 --branch v5.4.7 https://github.com/lua/lua.git   # ctl_lua (MIT)
 git -C mujoco describe --tags --always
 
 step "QNX toolchain facts ($ARCH) -> build/qnx-facts-$ARCH.txt (quoted in docs/PORTING.md)"
@@ -93,14 +94,14 @@ step "mjrt, controllers, mjweb ($ARCH)"
 cmake -S "$REPO" -B "$BUILD" \
     -DCMAKE_TOOLCHAIN_FILE="$REPO/cmake/qnx.toolchain.cmake" -DQNX_ARCH="$ARCH" \
     -DCMAKE_BUILD_TYPE=Release \
-    -Dmujoco_DIR="$STAGING/$ARCH/usr/local/lib/cmake/mujoco"
+    -Dmujoco_DIR="$STAGING/$ARCH/usr/local/lib/cmake/mujoco" -DMJRT_LUA_DIR="$WS/lua"
 cmake --build "$BUILD" -j "$JOBS"
 
 step "loopback tests ($ARCH): the controllers against in-process MuJoCo (deploy-qemu.sh --loopback)"
 cmake -S "$REPO/tests/loopback" -B "$BUILD-loopback" \
     -DCMAKE_TOOLCHAIN_FILE="$REPO/cmake/qnx.toolchain.cmake" -DQNX_ARCH="$ARCH" \
     -DCMAKE_BUILD_TYPE=Release \
-    -Dmujoco_DIR="$STAGING/$ARCH/usr/local/lib/cmake/mujoco"
+    -Dmujoco_DIR="$STAGING/$ARCH/usr/local/lib/cmake/mujoco" -DMJRT_LUA_DIR="$WS/lua"
 cmake --build "$BUILD-loopback" -j "$JOBS"
 
 step "viewer (web/dist; served by mjweb from the target)"
@@ -119,7 +120,7 @@ cp -a "$STAGING/$ARCH/usr/local/lib/"libmujoco.so* "$STAGE/lib/"
 # MuJoCo is C++20 code linked against QNX's libc++; ship the SDP's copy in case the image lacks it.
 cp -a "$QNX_TARGET/$ARCH/usr/lib/"libc++.so* "$STAGE/lib/" 2>/dev/null || true
 mkdir -p "$STAGE/tests"
-cp "$BUILD-loopback/loopback_quadruped" "$BUILD-loopback/loopback_policy" "$STAGE/tests/"
+cp "$BUILD-loopback/loopback_quadruped" "$BUILD-loopback/loopback_policy" "$BUILD-loopback/loopback_lua" "$STAGE/tests/"
 [ -d "$STAGE/web" ] || echo "note: web/dist not built; the stage has no viewer (see the header of this script)"
 
 if [ "$TESTS" = ON ]; then

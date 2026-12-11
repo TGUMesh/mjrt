@@ -8,6 +8,7 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     proxy: { '/api': { target: process.env.MJRT_API ?? 'http://127.0.0.1:8091', changeOrigin: true } },
+    fs: { allow: ['..'] },          // the Playground's examples live in ../models/play
   },
   build: { outDir: 'dist', target: 'es2022', chunkSizeWarningLimit: 1500 },
 });

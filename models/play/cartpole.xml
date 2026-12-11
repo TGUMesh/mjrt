@@ -1,0 +1,54 @@
+<!--
+  mjrt Playground example: the cart-pole, starting near upright (cartpole.lua).
+  Copyright 2026 The mjrt authors. Licensed under the Apache License, Version 2.0.
+
+  Hinge angle 0 = pole upright. The Playground starts from the first keyframe:
+  the pole tilted by 0.2 rad, so a controller has to catch it at once.
+-->
+<mujoco model="cartpole">
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.002" integrator="implicitfast"/>
+
+  <default>
+    <geom contype="0" conaffinity="0"/>
+  </default>
+
+  <asset>
+    <texture name="skybox" type="skybox" builtin="gradient" rgb1="0.12 0.14 0.18" rgb2="0 0 0" width="512" height="512"/>
+    <texture name="grid" type="2d" builtin="checker" rgb1="0.16 0.18 0.22" rgb2="0.12 0.13 0.16" width="512" height="512" mark="edge" markrgb="0.25 0.28 0.33"/>
+    <material name="grid" texture="grid" texrepeat="8 8" reflectance="0.1"/>
+    <material name="shell" rgba="0.18 0.20 0.24 1"/>
+    <material name="accent" rgba="1.0 0.42 0.12 1"/>
+    <material name="limb" rgba="0.72 0.75 0.80 1"/>
+    <material name="joint" rgba="0.10 0.11 0.13 1"/>
+  </asset>
+
+  <worldbody>
+    <light name="key" pos="0 0 4" dir="0 0 -1" diffuse="0.8 0.8 0.8"/>
+    <geom name="floor" type="plane" size="0 0 0.05" pos="0 0 -0.75" material="grid"/>
+    <geom name="rail" type="capsule" fromto="-2.25 0 0 2.25 0 0" size="0.012" material="joint"/>
+    <geom name="stop_left" type="box" pos="-2.25 0 0" size="0.02 0.05 0.05" material="accent"/>
+    <geom name="stop_right" type="box" pos="2.25 0 0" size="0.02 0.05 0.05" material="accent"/>
+    <geom name="post_left" type="cylinder" fromto="-2.25 0 -0.75 -2.25 0 -0.05" size="0.02" material="joint"/>
+    <geom name="post_right" type="cylinder" fromto="2.25 0 -0.75 2.25 0 -0.05" size="0.02" material="joint"/>
+
+    <body name="cart" pos="0 0 0">
+      <joint name="slider" type="slide" axis="1 0 0" range="-2 2" damping="0.1" solreflimit="0.08 1"/>
+      <geom name="cart" type="box" size="0.12 0.07 0.045" mass="1.0" material="shell"/>
+      <geom name="cart_stripe" type="box" size="0.121 0.071 0.008" pos="0 0 0.015" mass="0" material="accent"/>
+      <body name="pole" pos="0 -0.08 0">
+        <joint name="hinge" type="hinge" axis="0 1 0" damping="0.002"/>
+        <geom name="pole" type="capsule" fromto="0 0 0 0 0 0.6" size="0.015" mass="0.1" material="limb"/>
+        <geom name="tip" type="sphere" pos="0 0 0.6" size="0.035" mass="0.05" material="accent"/>
+      </body>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <motor name="push" joint="slider" gear="10" ctrlrange="-1 1"/>
+  </actuator>
+
+  <keyframe>
+    <key name="start" qpos="0 0.2"/>
+  </keyframe>
+</mujoco>

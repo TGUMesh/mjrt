@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Drive the whole demo through mjweb's HTTP API: pushes and every fault, on both
-# scenes, then print each scene's counters and event log. Works against QNX
+# Drive the whole demo through mjweb's HTTP API: pushes and every fault, on the built-in
+# scenes, and the Playground's uploads (good and broken Lua, a model swap, a rejected
+# model), then print each scene's counters and event log. Works against QNX
 # (http://localhost:8080 through scripts/deploy-qemu.sh --tunnel) and against the
 # host mock (host/mock_mjrt.py, http://localhost:8091).
 # Copyright 2026 The mjrt authors. Licensed under the Apache License, Version 2.0.
@@ -18,13 +19,30 @@ for a in "$@"; do
         --learn) LEARN=1 ;;
         --fast) PACE=0.4 ;;
         http*) BASE=${a%/} ;;
-        *) sed -n '2,14p' "$0" >&2; exit 2 ;;
+        *) sed -n '2,15p' "$0" >&2; exit 2 ;;
     esac
 done
 
 wait_s() { sleep "$(awk -v a="$1" -v p="$PACE" 'BEGIN { print a * p }')"; }
 cmd() { echo "  $1: $2"; curl -fsS -X POST --data "$2" "$BASE/api/s/$1/cmd" >/dev/null; }
 push() { echo "  $1: push $2 ($3)"; curl -fsS -X POST --data "$3" "$BASE/api/s/$1/push/$2" >/dev/null; }
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+# Playground: upload a file (model.xml goes to model.next.xml until "reload" accepts it).
+put() { echo "  playground: upload $1 ($2)"; curl -fsS -X PUT --data-binary "@$3" "$BASE/api/play/$1" >/dev/null; }
+put_text() { echo "  playground: upload $1 ($2)"; printf '%s\n' "$3" | curl -fsS -X PUT --data-binary @- "$BASE/api/play/$1" >/dev/null; }
+said() {       # the playground's latest event that matches $1
+    curl -fsS "$BASE/api/s/playground/events" | grep -a -E "$1" | tail -n 1 | sed 's/^/    -> /' | cut -c1-200
+}
+reload() {     # expected HTTP code; a model mjrt accepts restarts the scene through SLM
+    echo "  playground: reload (expect $1)"
+    local code; code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST --data reload "$BASE/api/s/playground/cmd")
+    [ "$code" = "$1" ] || { echo "reload answered $code, expected $1" >&2; exit 1; }
+    if [ "$1" = 204 ]; then
+        wait_s 1
+        for _ in $(seq 1 50); do curl -fsS -o /dev/null "$BASE/api/s/playground/info" 2>/dev/null && return; sleep 0.2; done
+        echo "the playground did not come back" >&2; exit 1
+    fi
+}
 
 curl -fsS "$BASE/api/system" >/dev/null 2>&1 || curl -fsS "$BASE/api/s/quadruped/info" >/dev/null || {
     echo "no mjweb at $BASE" >&2; exit 1; }
@@ -50,7 +68,41 @@ scenario() {   # scene body push_force
 scenario quadruped torso "50 0 0 100"
 scenario cartpole pole "1.5 0 0 100"
 
-for s in quadruped cartpole; do
+SCENES="quadruped cartpole"
+if curl -fsS -o /dev/null "$BASE/api/s/playground/info" 2>/dev/null; then
+    SCENES="$SCENES playground"
+    P=$REPO/models/play
+    echo "== playground: uploads"
+    put model.xml "the pendulum" "$P/pendulum.xml"
+    put controller.lua "its swing-up" "$P/pendulum.lua"
+    reload 204;                             wait_s 4   # new mjrt with the pendulum; ctl_lua reconnects
+    put_text controller.lua "a syntax error" 'function control(s) return { 0 } en'
+    wait_s 2                                           # reported, the previous code keeps running
+    said "lua error"
+    put_text controller.lua "a runtime error" 'function control(s) return { s.nothing.x } end'
+    wait_s 2                                           # every tick fails: mjrt's safe action
+    said "lua error|SAFE ACTION"
+    put controller.lua "the swing-up again" "$P/pendulum.lua"
+    wait_s 3                                           # back in control
+    said "new code loaded|safe action released"
+    printf '<mujoco><worldbody><body><joint/><geom size="0.1"/></body><oops' > "${TMPDIR:-/tmp}/bad.xml"
+    put model.xml "a broken model" "${TMPDIR:-/tmp}/bad.xml"
+    reload 400;                             wait_s 1   # MuJoCo's error; the pendulum keeps running
+    said "model error"
+    put model.xml "the arm" "$P/arm.xml"
+    put controller.lua "its circle" "$P/arm.lua"
+    reload 204;                             wait_s 4
+    if curl -fsS "$BASE/api/system" 2>/dev/null | grep -q '"mock": *true'; then
+        echo "  (MOCK: no Lua controller runs on the host, so no faults to inject in the playground)"
+    else
+        scenario playground fore "0 0 20 100"
+    fi
+    put model.xml "the pendulum" "$P/pendulum.xml"
+    put controller.lua "its swing-up" "$P/pendulum.lua"
+    reload 204;                             wait_s 2
+fi
+
+for s in $SCENES; do
     echo
     echo "== $s: stats"
     curl -fsS "$BASE/api/s/$s/stats"

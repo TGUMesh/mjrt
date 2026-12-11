@@ -85,7 +85,10 @@ int ctl_open(mjrt_client_t *c, const char *scene)
     memset(c, 0, sizeof *c);
     c->cps = SYSPAGE_ENTRY(qtime)->cycles_per_sec;
     snprintf(path, sizeof path, MJRT_ROOT "/%s/ctl", scene);
-    c->fd = open(path, O_RDWR);
+    for (int tries = 0; (c->fd = open(path, O_RDWR)) == -1 && errno == ENOENT && tries < 100; tries++) {
+        struct timespec ts = {0, 100000000L};          /* mjrt not (yet) there: 0.1 s */
+        nanosleep(&ts, NULL);
+    }
     if (c->fd == -1) {
         fprintf(stderr, "cannot open %s: %s\n", path, strerror(errno));
         return -1;
@@ -133,6 +136,21 @@ int ctl_step(mjrt_client_t *c, const double *ctrl, int nu)
     if (c->nan_ticks > 0) {
         c->nan_ticks--;
     }
+    if (c->has_note) {
+        c->req.flags |= MJRT_REQ_HAS_NOTE;
+        memcpy(c->req.note, c->note, sizeof c->req.note);
+        c->has_note = 0;
+    }
+    if (MsgSend(c->fd, &c->req, sizeof c->req, &c->rep, sizeof c->rep) == -1) {
+        return -1;
+    }
+    return 0;
+}
+
+int ctl_hold(mjrt_client_t *c)
+{
+    c->req.flags = MJRT_REQ_HOLD;
+    c->req.nu = 0;
     if (c->has_note) {
         c->req.flags |= MJRT_REQ_HAS_NOTE;
         memcpy(c->req.note, c->note, sizeof c->req.note);

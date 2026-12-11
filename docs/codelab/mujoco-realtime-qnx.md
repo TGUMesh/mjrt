@@ -14,8 +14,8 @@ Draft kept in the mjrt repository (docs/codelab/). Before opening the PR to qnx/
 (as markdown/mujoco-realtime-qnx/mujoco-realtime-qnx.md):
   - make github.com/TGUMesh/mjrt public, and replace AUTHOR-NAME with the author;
   - set "published" to the day the PR is opened;
-  - add the screenshots (viewer.png, profiler.png) next to this file and fill in the
-    two "Screenshot" lines;
+  - add the screenshots (viewer.png, playground.png, profiler.png) next to this file and
+    fill in the "Screenshot" lines;
   - check every command against a fresh run.
 -->
 
@@ -55,6 +55,7 @@ kill, hang and crash their controllers, and watch QNX keep them safe.
   `echo`
 * How **SLM** and a watchdog recover from a crashed or hung controller, and how a **security
   policy** contains a misbehaving one
+* How to write a controller of your own, in Lua in the browser or in C, and run it on QNX
 * How to see your own loop in a **tracelogger** capture
 
 ### What you'll need
@@ -253,7 +254,7 @@ Duration: 5:00
 
 3. Open **http://localhost:8080** in Windows. The page comes from `mjweb`, running on QNX.
 
-Screenshot: viewer.png
+![The mjrt viewer served by QNX: the quadruped standing, the real-time loop, the event log and /dev/mujoco](viewer.png)
 
 ---
 
@@ -396,6 +397,78 @@ API.
 
 ---
 
+## Write your own controller
+Duration: 12:00
+
+So far the controllers were ours. Now write one yourself, in two ways.
+
+### In the browser: the Playground
+
+Open the viewer's **Playground** tab. A pendulum hangs from a motor too weak to lift it straight up,
+and the editor shows `controller.lua`, the code that swings it up. That code runs **on QNX**, in a
+controller process called `ctl_lua`, 500 times a second:
+
+```lua
+function control(s)            -- s.t, s.qpos[1] (0 = down, pi = up), s.qvel[1], ...
+  ...
+  return { u }                 -- one command per actuator
+end
+```
+
+Screenshot: the Playground with the pendulum balanced (playground.png).
+
+1. **Change it.** Find `u = -8 * err - 1.5 * w`, the hold near the top, and make the first gain
+   `-2`. Press **Run on QNX** (or Ctrl+Enter). Gravity pulls with about 2.7 N·m per radian near
+   the top, more than this hold pushes back. So the pendulum tips over, the swing-up brings it
+   back, and it tips again: watch the chart. Put the gain back and Run again.
+2. **Break it.** Delete the `end` that closes `control()` and Run. The status line and the event
+   log show Lua's message with its line number, the line is highlighted, and **the previous code
+   keeps running**. Undo.
+3. **Break it while it runs.** Add `local x = s.nothing.y` as the first line of `control()` and
+   Run. Now every tick fails. `ctl_lua` stops calling your code and asks mjrt for the safe action,
+   so the pendulum is damped down to rest. Undo and Run: it swings up again.
+4. **Try to escape.** Add `os.execute("ls")` or `io.open("/etc/passwd")`: `os` and `io` do not
+   exist in this sandbox. `while true do end` is stopped by an instruction budget, and a growing
+   table by a 16 MB memory cap. Underneath, `ctl_lua` is a controller like the others: the
+   deadlines, the watchdog, SLM and the security policy all still apply.
+5. **Change the model.** Pick **Two-link arm drawing a circle** from the examples menu. mjrt
+   compiles the new model with MuJoCo and checks it. Then it exits, and SLM restarts it with the
+   arm. Open `model.xml`, change `timestep="0.002"` to `0.05`, and Run: mjrt refuses it (1 to 20 ms
+   only) and the arm keeps going.
+
+From the QNX shell you can watch what the Playground does:
+
+```sh
+ls -l /data/mjrt/play                     # model.xml, controller.lua (written by mjweb as qnxuser)
+cat /dev/mujoco/playground/events | tail
+pidin -p ctl_lua -F "%a %b %N %p %J %U"   # 35f, REPLY-blocked on mjrt, uid 1001
+```
+
+The upload only works through the SSH tunnel: mjweb takes code only from `127.0.0.1`.
+
+### In C: your own scene
+
+The Playground is quick. For a real controller you write C against the same small client library
+that the built-in controllers use. Back in WSL:
+
+```bash
+cp controllers/ctl_template.c ~/my_ctl.c        # a PD controller; read its comments
+scripts/run-own.sh --model models/play/arm.xml --controller ~/my_ctl.c \
+                   --name mine --key start --image-dir ~/qnx-vm
+```
+
+`run-own.sh` compiles your file with `qcc`, copies it and the model to `/data/mjrt/own/mine`, and
+starts an mjrt and your controller for them. A **mine** tab appears in the viewer. The template
+holds the arm's joints at fixed angles with PD control alone, and the arm sags about 0.1 rad under
+gravity. Add the gravity torque to `control()` (`models/play/arm.lua` shows the formula), run the
+script again, and the sag is gone. When you are done:
+
+```bash
+scripts/run-own.sh --stop --name mine --image-dir ~/qnx-vm
+```
+
+---
+
 ## See the loop in a kernel trace
 Duration: 5:00
 
@@ -412,7 +485,31 @@ IDE, or QNX's VS Code tools). On the timeline you see each timer pulse, the `mj_
 `MsgReply()`, then the controller running as soon as the physics thread goes back to waiting.
 Both are pinned to the same CPU, and the physics thread has the higher priority.
 
-Screenshot: profiler.png
+Without the System Profiler, `traceprinter` shows the same thing as text. This is one tick of the
+quadruped, recorded on QNX 8.0 in QEMU and trimmed (the cart-pole's events, interleaved on the
+same CPU, are cut out). `d0` is the tick number, and `d1` of `EVENT:11` is the step's length in
+`ClockCycles()`:
+
+```text
+t:0x52de08c6588 CPU:01 USREVENT  :EVENT:10   d0:0x0000e280            <- tick begins (timer pulse)
+t:0x52de08e9f76 CPU:01 USREVENT  :EVENT:11   d0:0x0000e280 d1:0xba88  <- mj_step() done
+t:0x52de08ea928 CPU:01 USREVENT  :EVENT:12   d0:0x0000e280            <- reply to the controller
+t:0x52de08eb11e CPU:01 KER_CALL  :MSG_REPLYV/15  rcvid:0x00000001
+t:0x52de08ec202 CPU:01 COMM      :REPLY_MESSAGE  tid:1 pid:1171484    <- ctl_quadruped
+t:0x52de08ec346 CPU:01 THREAD    :THREADY        pid:1171484 tid:1 priority:35
+t:0x52de08ed02e CPU:01 USREVENT  :EVENT:13   d0:0x0000e280            <- tick ends
+t:0x52de08ed3d0 CPU:01 KER_CALL  :MSG_RECEIVEPULSEV/24  chid:0x00000002
+t:0x52de08ed744 CPU:01 THREAD    :THRECEIVE      pid:1167385 tid:4 priority:40  <- physics waits
+  ...
+t:0x52de0906cde CPU:01 THREAD    :THRUNNING      pid:1171484 tid:1 priority:35  <- controller runs
+t:0x52de09072d6 CPU:01 KER_EXIT  :MSG_SENDV/11   status:0             <- with this tick's sensors
+t:0x52de09089c8 CPU:01 USREVENT  :EVENT:20   d0:0x0000e280            <- compute begins
+t:0x52de0920854 CPU:01 USREVENT  :EVENT:21   d0:0x0000e280            <- compute ends
+t:0x52de0920e9a CPU:01 KER_CALL  :MSG_SENDV/11   coid:0x00000003      <- next command; blocks until the next tick
+```
+
+The controller is REPLY-blocked in `MsgSend()` between ticks, and it runs only after the
+physics thread has finished its tick and gone back to `MsgReceivePulse()`.
 
 ---
 
@@ -513,11 +610,13 @@ the tunnel.
 * Clocked a separate controller process with a deferred `MsgReply()`
 * Exposed a live simulation as files with a resource manager
 * Recovered from killed, hung and crashed controllers with a watchdog and SLM
+* Wrote controllers of your own, in a sandboxed Lua Playground and in C, and ran them on QNX
 * Contained a controller with a recorded and reviewed security policy
 
 ### Ideas for next steps
 
-* Write your own controller: copy `controllers/ctl_policy.c`, which needs only `ctl_common.h`
+* Give your own scene a permanent home: add an mjrt and a controller component to
+  `qnx/slm-mjrt.xml`, then record the security policy again
 * Train a new policy with `host/train_policy.py` and run it on QNX
 * Read `docs/ARCHITECTURE.md` for the design behind each choice
 * Link MuJoCo into a real robot's QNX controller, for its dynamics: `ctl_quadruped.c` does this

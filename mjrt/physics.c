@@ -88,6 +88,7 @@ static const char *safe_reason(void)
     if (g.force_safe) return "forced by operator";
     if (!g.ctl_open)  return "no controller connected";
     if (g.ctl_bad)    return "controller sent an invalid command (NaN/Inf)";
+    if (g.ctl_hold)   return "controller asked for it (it has no valid command)";
     return "controller missed its deadline";
 }
 
@@ -141,6 +142,13 @@ static void tick(void)
     trace_logi(MJRT_TR_TICK_BEGIN, tno, g.epoch);
     pthread_mutex_lock(&g.lock);
 
+    if (g.exit_tick && g.tick >= g.exit_tick) {
+        /* The playground accepted a new model (mjrt_reload): leave, and SLM starts
+         * mjrt again, which loads it. The controller's next MsgSend fails, it exits
+         * too, and SLM restarts it for the new model. */
+        event("restarting with the new model");
+        exit(MJRT_EXIT_RELOAD);
+    }
     if (g.reset_pending) {
         do_reset();
     }
@@ -160,11 +168,12 @@ static void tick(void)
         memcpy(d->ctrl, g.ctl_cmd, sizeof(double) * (size_t)g.nu);
         g.ctl_fresh = 0;
         g.ctl_missed = 0;
-    } else if (g.ctl_open && !g.ctl_bad) {
+    } else if (g.ctl_open && !g.ctl_bad && !g.ctl_hold) {
         g.ctl_missed++;
         g.stats.missed++;
     }
-    int want_safe = g.force_safe || !g.ctl_open || g.ctl_bad || g.ctl_missed > g.cfg.max_missed;
+    int want_safe = g.force_safe || !g.ctl_open || g.ctl_bad || g.ctl_hold ||
+                    g.ctl_missed > g.cfg.max_missed;
     if (want_safe) {
         physics_apply_safe_action();
     }

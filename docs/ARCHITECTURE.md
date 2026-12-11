@@ -9,9 +9,11 @@ viewer, SLM) works through the `/dev/mujoco` resource manager.
 | Process | Runs as | Scheduling | Threads | Role |
 |---|---|---|---|---|
 | `mjrt -n quadruped`, `mjrt -n cartpole` | root (`mjrt_t`) | physics thread `SCHED_FIFO` 40, pinned to CPU 1; resource-manager threads at their clients' priority | physics + a pool of 2–8 resmgr threads | Steps MuJoCo, owns `/dev/mujoco/<scene>` |
+| `mjrt -n playground -R …` | root (`mjrt_t`) | the same, pinned to CPU 2 | the same | The same for the Playground's model, which `reload` can replace |
 | `ctl_quadruped` | `user1` (`ctl_t`, then the run type) | `SCHED_FIFO` 35, CPU 1 | 1 | Stance controller; links MuJoCo for its own model of the robot |
 | `ctl_policy` | `user1` (`ctl_t`, then the run type) | `SCHED_FIFO` 35, CPU 1 | 1 | Neural swing-up policy in plain C |
-| `mjweb` | `qnxuser` (`mjweb_t`) | normal priority | 1 (`poll()` loop) | Serves the viewer, `/api`, Server-Sent Events |
+| `ctl_lua` | `user1` (`ctl_t`, then the run type) | `SCHED_FIFO` 35, CPU 2 | 1 | Runs the Playground's Lua code in a sandbox |
+| `mjweb` | `qnxuser` (`mjweb_t`) | normal priority | 1 (`poll()` loop) | Serves the viewer, `/api`, Server-Sent Events; takes Playground uploads from `127.0.0.1` |
 | `slm -n /dev/slm-mjrt` | root | — | — | Start order, supervision, restarts |
 
 All of them are started by a separate SLM instance ([`qnx/slm-mjrt.xml`](../qnx/slm-mjrt.xml),
@@ -129,9 +131,36 @@ would.
   waiting for the robot to settle, the protocol, the lockdown, fault handling, compute-time
   statistics.
 
-Both controllers are tested without QNX: [`tests/loopback`](../tests/loopback) compiles their
-unchanged sources against an in-process MuJoCo, and [`tests/test_loopback.py`](../tests/test_loopback.py)
-compares them with the Python references.
+- **Playground** ([`controllers/ctl_lua.c`](../controllers/ctl_lua.c)): Lua 5.4.7 in a sandbox
+  (no `io`/`os`/loading, 16 MB, an instruction budget per call) calls the user's `control(s)`
+  every tick. When the code fails, `ctl_lua` sends `MJRT_REQ_HOLD`: a message with no command that
+  asks for the safe action. So mjrt shows "controller asked for it" instead of counting missed
+  deadlines, and the watchdog stays out of it. The file is checked for changes twice a second;
+  new code that fails to load leaves the running code in place.
+- **Template** ([`controllers/ctl_template.c`](../controllers/ctl_template.c)): a PD controller
+  to copy for your own scene, run with [`scripts/run-own.sh`](../scripts/run-own.sh).
+
+The controllers are tested without QNX: [`tests/loopback`](../tests/loopback) compiles their
+unchanged sources against an in-process MuJoCo. [`tests/test_loopback.py`](../tests/test_loopback.py)
+compares the two built-in ones with the Python references, and
+[`tests/test_playground.py`](../tests/test_playground.py) runs `ctl_lua` with good and broken code.
+
+## The Playground: replacing a model
+
+A running mjrt never swaps its model in place: the physics thread, the snapshot buffers,
+`model.json` and every client assume one model for the life of the process. Instead:
+
+1. mjweb writes an upload to `model.next.xml` (temporary file, then rename).
+2. `echo reload > /dev/mujoco/playground/cmd` makes mjrt check the text (no `file=`, no
+   `<include>`), compile it with `mj_loadXML()`, and check the result against the protocol's
+   limits and a 1 to 20 ms timestep, all in the resource-manager thread. The physics keeps running.
+3. On success it renames the file over `model.xml`, logs `model ok`, and exits 0.1 s later with
+   code 75. SLM treats any exit it did not ask for as abnormal, so it restarts mjrt, which loads
+   the new model. `ctl_lua` loses its connection, and SLM restarts it too. `ctl_open()` waits for
+   the scene to reappear.
+4. The viewer sees the tick count start over and reloads `model.json`.
+
+On failure, nothing changes and the event log says why.
 
 ## mjweb and the viewer
 

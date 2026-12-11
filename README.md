@@ -18,13 +18,15 @@ Teams can test controllers and AI policies against real physics *under the real 
 scheduler* before the robot exists. And because MuJoCo is also a dynamics library, a QNX
 controller can link it on the robot itself. The quadruped controller here does exactly that.
 
-<!-- Hero screenshot of the viewer served from QNX in QEMU: added after the QNX run. -->
+![The mjrt viewer, served by QNX 8.0: the quadruped standing under its controller, the real-time loop at 500 Hz, the event log and /dev/mujoco](docs/codelab/viewer.png)
+
+*The viewer as served by `mjweb` on QNX 8.0 in QEMU. Physics, controller and web server all run on QNX; the browser only draws. The loop numbers are mjrt's own, measured in a VM: not a benchmark of QNX.*
 
 | | |
 |---|---|
 | **Category** | Open-Source Ports |
 | **QNX version** | QNX SDP 8.0 |
-| **Target** | QEMU x86_64 (made with `mkqnximage`), on Windows 11 through WSL 2. The port also has an aarch64le variant |
+| **Target** | QEMU x86_64 (made with `mkqnximage`), on Windows 11 through WSL 2. The port and mjrt also build for aarch64le (built, not run on a target) |
 | **Toolchain** | `qcc`/`q++` (GCC 12) with libc++, CMake, the qnx-ports `build-files` structure |
 | **Upstream** | [google-deepmind/mujoco](https://github.com/google-deepmind/mujoco) 4.1.0, Apache-2.0, fetched by URL |
 | **Port** | [`ports/mujoco/`](ports/mujoco): proposed to [qnx-ports/build-files](https://github.com/qnx-ports/build-files) as `ports/mujoco` |
@@ -60,14 +62,18 @@ flowchart LR
    killed gets the scene's **safe action** on the next tick. The quadruped sinks gently on its
    damped joints, the way real legged robots fail safe. mjrt's watchdog kills a hung controller,
    **SLM** restarts it, and the robot stands back up.
-4. **Controllers are contained.** They run as an unprivileged user. Under a **QNX security policy**
-   they lock themselves into a type that can use their connection to mjrt and nothing else: no
-   files, no network ([`docs/SECURITY.md`](docs/SECURITY.md)).
+4. **Controllers are contained.** They run as an unprivileged user, so root's files are out of
+   reach. Under a **QNX security policy** they lock themselves into a type that can use their
+   connection to mjrt and no other private service: no network
+   ([`docs/SECURITY.md`](docs/SECURITY.md)).
 5. **Two scenes, two kinds of control:**
    - A 12-joint quadruped held up by a model-based stance controller. It links MuJoCo on QNX and
      uses its own internal model (`mj_forward` → gravity and Coriolis terms) plus PD control.
    - A cart-pole swung up and balanced by a small neural network policy trained on a laptop
      (cross-entropy method, no GPU), running as plain C on QNX.
+
+   A third scene, the **Playground**, runs *your* model and *your* code: see
+   [Build your own](#build-your-own).
 
 How one tick works, and why the protocol is shaped this way: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
@@ -83,6 +89,60 @@ echo "fault kill" > /dev/mujoco/quadruped/cmd         # kill the controller; wat
 slog2info | grep mjrt                                 # the same events, in the QNX system log
 ```
 
+## Build your own
+
+**In the browser: the Playground.** The viewer's Playground tab is an editor for a MuJoCo model
+and a Lua controller. **Run on QNX** sends both to the target:
+
+- **The model** goes to mjrt, which compiles it with MuJoCo and checks that it fits:
+  - the controller protocol's size limits;
+  - a timestep of 1 to 20 ms;
+  - no `file=` or `<include>`, since mjrt runs as root and the text comes from a browser.
+
+  A model that passes replaces the old one: mjrt exits and **SLM restarts it** with the new model.
+  A model that fails is reported with MuJoCo's message and line, and the old one keeps running.
+- **The code** runs in `ctl_lua`, a controller process like the others: `SCHED_FIFO`,
+  unprivileged, and locked into the rule-less security type. Inside, Lua 5.4.7 calls your
+  `control()` every physics tick, 500 times a second for the examples:
+  - it runs in a sandbox: no files, no OS, no loading of other code, 16 MB of memory and an
+    instruction budget per tick;
+  - a syntax error is reported with its line, and the previous code keeps running;
+  - an error while running sends the controller into **hold**: mjrt applies the scene's safe
+    action until you fix the code. Kill, Hang and the other faults work here as well.
+
+```lua
+function control(s)            -- s.t, s.qpos[i], s.qvel[i], s.sensor[i] (1-based)
+  local q, v = s.qpos[1], s.qvel[1]
+  return { -20 * q - 2 * v }   -- one number per actuator
+end
+-- optional: function init(model) ... end   (model.nu, model.qpos["shoulder"], model.ctrl_max[i], ...)
+```
+
+Three examples, original to this project, are in [`models/play/`](models/play):
+- a pendulum swung up by energy pumping with a motor too weak to lift it;
+- a two-link arm drawing a circle (inverse kinematics plus gravity compensation);
+- the cart-pole balanced by LQR gains computed with MuJoCo's own linearization.
+
+Uploads are accepted only from `127.0.0.1`, which is where the SSH tunnel arrives. mjweb, which
+serves the viewer to the network, refuses them from anywhere else
+([`docs/SECURITY.md`](docs/SECURITY.md#the-playground)).
+
+![The Playground on QNX 8.0: the pendulum example balanced upright by Lua code running in ctl_lua, with the editor, the joint angle chart and the controller's state](docs/codelab/playground.png)
+
+*The Playground, served by QNX 8.0 in QEMU: the pendulum example's Lua code has swung it up and
+holds it at π.*
+
+**In C, next to the built-in scenes.** [`controllers/ctl_template.c`](controllers/ctl_template.c)
+is an 84-line PD controller on the shared client code. [`scripts/run-own.sh`](scripts/run-own.sh)
+compiles your copy with `qcc`, copies it and your model to the target, and starts an mjrt and the
+controller for them. The new scene appears in the viewer as its own tab:
+
+```bash
+cp controllers/ctl_template.c my_ctl.c        # change control()
+scripts/run-own.sh --model my_robot.xml --controller my_ctl.c --name mine --image-dir ~/qnx-vm
+scripts/run-own.sh --stop --name mine --image-dir ~/qnx-vm
+```
+
 ## QNX features it uses
 
 | Feature | Used for | Code |
@@ -91,7 +151,7 @@ slog2info | grep mjrt                                 # the same events, in the 
 | Message passing, deferred `MsgReply()`, unblock handling | Lock-step controller protocol | [`mjrt/resmgr.c`](mjrt/resmgr.c), [`controllers/ctl_common.c`](controllers/ctl_common.c) |
 | Resource manager framework (`iofunc`, `secpol_resmgr_attach()`) | `/dev/mujoco` | [`mjrt/resmgr.c`](mjrt/resmgr.c) |
 | `SCHED_FIFO`, `ThreadCtl(_NTO_TCTL_RUNMASK)`, `mlockall()`, `ClockCycles()` | Deterministic loop and our own timing statistics | [`mjrt/physics.c`](mjrt/physics.c), [`mjrt/main.c`](mjrt/main.c) |
-| System Launch and Monitor (SLM) | Start order, supervision, restarts | [`qnx/slm-mjrt.xml`](qnx/slm-mjrt.xml) |
+| System Launch and Monitor (SLM) | Start order, supervision, restarts, and the Playground's restart into a new model | [`qnx/slm-mjrt.xml`](qnx/slm-mjrt.xml) |
 | Security policies (`secpol`, `secpolgenerate`) | Per-component types; controller lockdown | [`docs/SECURITY.md`](docs/SECURITY.md) |
 | `slog2` | Event log, readable with `slog2info` | [`mjrt/events.c`](mjrt/events.c) |
 | Tracelogger user events | Our loop in the System Profiler: pulse → step → reply | [`mjrt/mjrt_trace.h`](mjrt/mjrt_trace.h), [`qnx/mjrt-trace.sh`](qnx/mjrt-trace.sh) |
@@ -109,6 +169,10 @@ slog2info | grep mjrt                                 # the same events, in the 
   - two runs of the same scenario end bit-identical.
 
   `deploy-qemu.sh --loopback` repeats these tests with the C side running on QNX.
+- **The Playground's controller is tested the same way:** 17 tests run `ctl_lua` with the
+  examples and with broken code (syntax and runtime errors, endless loops, a memory bomb, wrong
+  return values, NaN, attempts to reach files or load code, hot reload). All pass with `ctl_lua`
+  running on QNX, and the whole demo passes on the image that enforces the security policy.
 - **MuJoCo's own unit tests on QNX:** pass/fail counts, the full push map and the policy's evaluation
   are in [`docs/TEST_RESULTS.md`](docs/TEST_RESULTS.md).
 - **Porting notes:** [`docs/PORTING.md`](docs/PORTING.md). It covers why the port turns LTO off and
@@ -166,7 +230,8 @@ With security policies: [`docs/SECURITY.md`](docs/SECURITY.md).
 
 `host/mock_mjrt.py` runs the same models with MuJoCo's Python bindings and serves the same HTTP
 API, so the viewer can be developed on any PC. It is **not QNX**: the viewer shows a **MOCK**
-badge, and none of its numbers say anything about QNX.
+badge, and none of its numbers say anything about QNX. Its Playground checks and swaps models but
+does not run Lua code.
 
 ```bash
 python -m pip install -r host/requirements.txt
@@ -180,13 +245,13 @@ PYTHONPATH=host python host/mock_mjrt.py --port 8091 --web web/dist
 |---|---|
 | [`ports/mujoco/`](ports/mujoco) | The MuJoCo port in qnx-ports `build-files` format: makefiles, toolchain, the patches, `qnxtests.sh`, README |
 | [`mjrt/`](mjrt) | The physics server: timer and step loop, `/dev/mujoco` resource manager, events, state export |
-| [`controllers/`](controllers) | Quadruped stance controller (links MuJoCo), neural cart-pole policy, shared client code |
+| [`controllers/`](controllers) | Quadruped stance controller (links MuJoCo), neural cart-pole policy, the Playground's Lua runner, a C template for your own, shared client code |
 | [`mjweb/`](mjweb) | Small C web server: the viewer's files, a JSON API, Server-Sent Events at 60 Hz |
 | [`web/`](web) | The viewer: TypeScript, three.js, Vite |
 | [`qnx/`](qnx) | SLM configuration, start/stop/trace scripts, security policy fallback |
-| [`models/`](models) | The two scenes (original models), the policy's weights |
+| [`models/`](models) | The two scenes (original models), the policy's weights, the Playground's examples |
 | [`host/`](host) | Policy training, Python reference controllers, the push map, the mock |
-| [`scripts/`](scripts) | WSL setup, build, deploy, demo, security policy review, the QNX API map generator |
+| [`scripts/`](scripts) | WSL setup, build, deploy, demo, your own scene, security policy review, the QNX API map generator |
 | [`tests/`](tests) | Loopback tests (controllers vs references), policy review tests, C compile check |
 | [`docs/`](docs) | Architecture, porting notes, security, QNX evidence map, test results, the codelab draft |
 
@@ -196,5 +261,6 @@ PYTHONPATH=host python host/mock_mjrt.py --port 8091 --web web/dist
   upstream source with its own fetched dependencies.
 - [qnx-ports/build-files](https://github.com/qnx-ports/build-files) for the port structure and
   [muslflt](https://github.com/qnx-ports/muslflt).
-- [three.js](https://threejs.org) (MIT) for the viewer.
-- The quadruped and cart-pole models are original to this project (Apache-2.0).
+- [Lua](https://www.lua.org) 5.4.7 by PUC-Rio (MIT), built from its source into `ctl_lua`.
+- [three.js](https://threejs.org) and [CodeMirror](https://codemirror.net) (MIT) for the viewer.
+- The quadruped, cart-pole and Playground models are original to this project (Apache-2.0).

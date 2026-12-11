@@ -320,6 +320,7 @@ allow io_usb_t self:ability {
 # === Rules for type mjrt_t ============
 allow_attach mjrt_t {
     /dev/mujoco/cartpole
+    /dev/mujoco/playground
     /dev/mujoco/quadruped
 };
 allow mjrt_t self:ability {

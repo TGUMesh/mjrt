@@ -359,6 +359,67 @@ svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-widt
 .term .err { color: var(--serious); }
 
 /* ------------------------------------------------------------------ side column */
+/* ------------------------------------------------------------------ Playground: editor in the strip */
+body.play .layout { grid-template-rows: minmax(0, 1fr) minmax(300px, 46vh); }
+body.play .strip { grid-template-columns: minmax(0, 1fr) 360px; }
+body.play .term-card { display: none; }
+.play-card { display: flex; flex-direction: column; overflow: hidden; }
+.play-card[hidden] { display: none; }
+.play-card .card-head { justify-content: flex-start; flex-wrap: wrap; row-gap: 6px; padding: 8px 10px 6px; }
+.play-card .seg { flex-wrap: nowrap; }
+.play-card .seg button.dirty::after { content: " \2022"; color: var(--accent); }
+.play-card select {
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  border: 1px solid var(--hairline);
+  border-radius: 7px;
+  padding: 3px 6px;
+  font: 12px var(--font);
+}
+.play-status {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.play-status[data-kind="busy"] { color: var(--warning); }
+.play-status[data-kind="ok"] { color: var(--good); }
+/* an error gets a row of its own under the buttons */
+.play-status[data-kind="error"] {
+  order: 10;
+  flex-basis: 100%;
+  color: var(--serious);
+  white-space: pre-wrap;
+  max-height: 4.5em;
+  overflow: auto;
+  font: 12px/1.5 var(--mono);
+}
+.run-btn, .ghost-btn {
+  border-radius: 8px;
+  padding: 5px 12px;
+  font: 650 12px/1.2 var(--font);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.run-btn { border: 0; background: var(--accent); color: var(--accent-ink); }
+.run-btn:hover { filter: brightness(1.08); }
+.run-btn:disabled { opacity: 0.55; cursor: progress; }
+.ghost-btn { border: 1px solid var(--hairline-strong); background: transparent; color: var(--text-secondary); }
+.ghost-btn:hover { color: var(--text-primary); }
+.run-btn:focus-visible, .ghost-btn:focus-visible, .play-card select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.play-editor {
+  flex: 1;
+  min-height: 0;
+  margin: 0 8px 8px;
+  border-radius: 9px;
+  background: #0c0e12;
+  border: 1px solid var(--hairline);
+  overflow: hidden;
+}
+
 .side { grid-area: side; display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow-y: auto; }
 .side > .card { flex: none; }      /* cards keep their height; the event list takes the rest */
 .side > .events-card { flex: 1 1 auto; }
@@ -444,6 +505,8 @@ svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-widt
 @media (max-width: 1100px) {
   .strip { grid-template-columns: minmax(0, 1fr); }
   .term-card { display: none; }
+  body.play .strip { grid-template-columns: minmax(0, 1fr); }
+  body.play .chart-card { display: none; }
 }
 @media (max-height: 820px) {
   .layout { grid-template-rows: minmax(0, 1fr) 204px; }

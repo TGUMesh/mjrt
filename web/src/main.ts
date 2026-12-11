@@ -4,6 +4,7 @@ import './style.css';
 import { api, parseEventsText, type MjEvent, type Model, type State, type SystemInfo } from './api';
 import { Histogram, Timeline, type Phase } from './charts';
 import { icon, type IconName } from './icons';
+import { PLAY_SCENE, Playground } from './playground';
 import { metaFor, type SceneMeta } from './scenes';
 import { View3D } from './view3d';
 
@@ -36,6 +37,10 @@ const view = new View3D($<HTMLCanvasElement>('view'), $('stage'), $('drag-label'
   if (name) api.push(scene, name, f, 100).catch((e) => localEvent(`push failed: ${e.message}`));
 });
 const timeline = new Timeline($<HTMLCanvasElement>('timeline'), $('timeline-tip'));
+const play = new Playground($('play-card'), {
+  lastTick: () => (scene === PLAY_SCENE && last ? last.tick : 0),
+  reselect: () => select(PLAY_SCENE, true),
+});
 const hist = new Histogram($<HTMLCanvasElement>('hist'), $('hist-tip'));
 $('btn-camera').innerHTML = icon('camera');
 $('btn-camera').addEventListener('click', () => view.resetCamera());
@@ -299,6 +304,7 @@ function onState(s: State) {
     if (e.seq > lastSeq) {
       appendEvent(e, true);
       lastSeq = e.seq;
+      if (scene === PLAY_SCENE) play.onEvent(e.msg);
     }
   }
 }
@@ -323,7 +329,8 @@ function buildTerm() {
 
 let termBusy = false;
 async function pollTerm() {
-  if (!scene || termBusy || document.hidden) return;
+  // not while the card is hidden (the Playground and narrow screens hide it)
+  if (!scene || termBusy || document.hidden || $('term').offsetParent === null) return;
   termBusy = true;
   const pre = $('term');
   const prompt = document.createElement('span');
@@ -348,8 +355,8 @@ async function pollTerm() {
 }
 
 // ---------------------------------------------------------------------- scenes
-async function select(name: string) {
-  if (name === scene) return;
+async function select(name: string, force = false) {
+  if (name === scene && !force) return;
   scene = name;
   location.hash = name;
   meta = metaFor(name);
@@ -363,6 +370,10 @@ async function select(name: string) {
   $('banner').hidden = true;
   $('events').replaceChildren();
   renderTabs();
+  const isPlay = name === PLAY_SCENE;
+  document.body.classList.toggle('play', isPlay);
+  $('play-card').hidden = !isPlay;
+  if (isPlay) void play.open();
 
   model = await api.model(name);
   if (name !== scene) return;               // the user switched again meanwhile
@@ -437,7 +448,7 @@ setInterval(() => last && renderLoop(last), 250);
 setInterval(pollTerm, 300);
 
 window.addEventListener('keydown', (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement).closest('input,textarea')) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement).closest('input,textarea,select,.cm-editor')) return;
   const k = e.key.toLowerCase();
   const byKey: Record<string, string> = { k: 'kill', h: 'hang', n: 'nan', x: 'crash', e: 'escape', r: 'reset', ' ': 'pause', s: 'safe' };
   const id = byKey[k];
@@ -466,11 +477,28 @@ async function boot() {
     sys = undefined;
   }
   renderSystem();
-  const preferred = ['quadruped', 'cartpole'];
-  const names = await api.scenes();
-  sceneNames = [...preferred.filter((n) => names.includes(n)), ...names.filter((n) => !preferred.includes(n)).sort()];
+  sceneNames = orderScenes(await api.scenes());
   const want = decodeURIComponent(location.hash.slice(1));
   await select(sceneNames.includes(want) ? want : sceneNames[0]);
+  // scenes come and go (scripts/run-own.sh starts one, the playground restarts): keep the tabs current
+  setInterval(async () => {
+    if (document.hidden) return;
+    try {
+      const found = await api.scenes();
+      const names = orderScenes(found.includes(scene) || !scene ? found : [...found, scene]);   // the open one stays
+      if (names.join() !== sceneNames.join()) {
+        sceneNames = names;
+        renderTabs();
+      }
+    } catch {
+      /* mjweb unreachable: the stream shows that */
+    }
+  }, 3000);
+}
+
+function orderScenes(names: string[]): string[] {
+  const preferred = ['quadruped', 'cartpole', PLAY_SCENE];
+  return [...preferred.filter((n) => names.includes(n)), ...names.filter((n) => !preferred.includes(n)).sort()];
 }
 
 boot().catch((e) => {

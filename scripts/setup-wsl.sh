@@ -24,6 +24,25 @@ sudo systemctl enable --now libvirtd
 sudo systemctl restart libvirtd
 sudo virsh net-start default 2>/dev/null || true      # already running is fine
 sudo virsh net-autostart default
+# When WSL starts, libvirtd can start twice; the second start finds virbr0 already there,
+# refuses to autostart the network ("Network is already in use by interface virbr0") and
+# runs no DHCP server. This unit runs after libvirtd at every WSL start: if the network is
+# down, it removes the leftover bridge and starts the network again.
+sudo tee /etc/systemd/system/qnx-net.service >/dev/null <<'UNIT'
+[Unit]
+Description=Make sure libvirt's default network (virbr0 and its DHCP) is up for QNX VMs
+After=libvirtd.service
+Wants=libvirtd.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'virsh net-info default | grep -q "Active: *yes" || { ip link delete virbr0 2>/dev/null; virsh net-start default; }'
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+sudo systemctl daemon-reload
+sudo systemctl enable qnx-net.service
 sudo mkdir -p /etc/qemu
 echo "allow virbr0" | sudo tee /etc/qemu/bridge.conf >/dev/null
 sudo chmod 640 /etc/qemu/bridge.conf

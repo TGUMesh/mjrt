@@ -43,10 +43,14 @@ async function getText(url: string): Promise<string> {
   return body;
 }
 
-async function post(url: string, body: string): Promise<void> {
-  const r = await fetch(url, { method: 'POST', body, headers: { 'Content-Type': 'text/plain' } });
+async function send(method: 'POST' | 'PUT', url: string, body: string): Promise<void> {
+  const r = await fetch(url, { method, body, headers: { 'Content-Type': 'text/plain' } });
   if (!r.ok) throw new Error((await r.text()).trim() || `HTTP ${r.status}`);
 }
+const post = (url: string, body: string) => send('POST', url, body);
+
+/** The Playground's two files (mjweb -P): what mjrt and ctl_lua run. */
+export type PlayFile = 'model.xml' | 'controller.lua';
 
 const enc = encodeURIComponent;
 
@@ -61,6 +65,10 @@ export const api = {
   push: (scene: string, body: string, f: [number, number, number], ms: number) =>
     post(`/api/s/${enc(scene)}/push/${enc(body)}`, `${f.map((v) => v.toFixed(2)).join(' ')} ${ms}\n`),
   stream: (scene: string, hz: number) => new EventSource(`/api/s/${enc(scene)}/stream?hz=${hz}`),
+  state: (scene: string) => getJSON<State>(`/api/s/${enc(scene)}/state`),
+  playGet: (file: PlayFile) => getText(`/api/play/${file}`),
+  /** model.xml is stored as the next model: "reload" on the playground's cmd file switches to it. */
+  playPut: (file: PlayFile, text: string) => send('PUT', `/api/play/${file}`, text),
 };
 
 /** Parse the text of /dev/mujoco/<scene>/events ("#12    sim   14.886 s  wall   14.911 s  text"). */

@@ -9,7 +9,7 @@ fallback opens libEGL.so (QNX's OpenGL ES platform library, part of QNX
 Screen) by name. Other platforms are unchanged.
 
 The physics engine does not use this code; it runs only when a program calls
-mjr_makeContext(). mjrt draws its 3D view in the browser instead.
+mjr_makeContext() to render with OpenGL.
 
 ports/mujoco/common.mk applies this patch before configuring.
 
