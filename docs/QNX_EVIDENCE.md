@@ -52,7 +52,7 @@ image", which need an image built with a security policy; the results are in
 | `ChannelCreate` | [`mjrt/physics.c`](../mjrt/physics.c#L248) `physics_main()` |
 | `ConnectAttach` | [`mjrt/physics.c`](../mjrt/physics.c#L249) `physics_main()` |
 | `MsgReceivePulse` | [`mjrt/physics.c`](../mjrt/physics.c#L273) `physics_main()` |
-| `MsgSend` | [`controllers/ctl_common.c`](../controllers/ctl_common.c#L105) `ctl_open()`<br>[`controllers/ctl_common.c`](../controllers/ctl_common.c#L139) `ctl_step()` |
+| `MsgSend` | [`controllers/ctl_common.c`](../controllers/ctl_common.c#L107) `ctl_open()`<br>[`controllers/ctl_common.c`](../controllers/ctl_common.c#L141) `ctl_step()` |
 | `MsgReply` | [`mjrt/physics.c`](../mjrt/physics.c#L128) `reply_to_controller()`<br>[`mjrt/resmgr.c`](../mjrt/resmgr.c#L225) `read_dir()` |
 | `MsgError` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L497) `mj_unblock()` |
 | `_RESMGR_NOREPLY` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L227) `read_dir()`<br>[`mjrt/resmgr.c`](../mjrt/resmgr.c#L482) `mj_msg()`<br>[`mjrt/resmgr.c`](../mjrt/resmgr.c#L498) `mj_unblock()` |
@@ -79,8 +79,8 @@ image", which need an image built with a security policy; the results are in
 
 | API | Called in |
 |---|---|
-| `ClockCycles` | [`controllers/ctl_common.c`](../controllers/ctl_common.c#L201) `ctl_compute_begin()`<br>[`controllers/ctl_common.c`](../controllers/ctl_common.c#L206) `ctl_compute_end()`<br>[`mjrt/physics.c`](../mjrt/physics.c#L137) `tick()` |
-| `SYSPAGE_ENTRY` | [`controllers/ctl_common.c`](../controllers/ctl_common.c#L84) `ctl_open()`<br>[`mjrt/export.c`](../mjrt/export.c#L263) `export_info_text()`<br>[`mjrt/physics.c`](../mjrt/physics.c#L293) `physics_start()` |
+| `ClockCycles` | [`controllers/ctl_common.c`](../controllers/ctl_common.c#L203) `ctl_compute_begin()`<br>[`controllers/ctl_common.c`](../controllers/ctl_common.c#L208) `ctl_compute_end()`<br>[`mjrt/physics.c`](../mjrt/physics.c#L137) `tick()` |
+| `SYSPAGE_ENTRY` | [`controllers/ctl_common.c`](../controllers/ctl_common.c#L86) `ctl_open()`<br>[`mjrt/export.c`](../mjrt/export.c#L263) `export_info_text()`<br>[`mjrt/physics.c`](../mjrt/physics.c#L293) `physics_start()` |
 
 ### Resource manager
 
@@ -104,7 +104,7 @@ image", which need an image built with a security policy; the results are in
 
 | API | Called in |
 |---|---|
-| `secpol_transition_type` | [`controllers/ctl_common.c`](../controllers/ctl_common.c#L70) `ctl_lockdown()` |
+| `secpol_transition_type` | [`controllers/ctl_common.c`](../controllers/ctl_common.c#L72) `ctl_lockdown()` |
 
 ### System logger
 
@@ -117,7 +117,7 @@ image", which need an image built with a security policy; the results are in
 
 | API | Called in |
 |---|---|
-| `trace_logi` | [`controllers/ctl_common.c`](../controllers/ctl_common.c#L200) `ctl_compute_begin()`<br>[`controllers/ctl_common.c`](../controllers/ctl_common.c#L207) `ctl_compute_end()`<br>[`mjrt/physics.c`](../mjrt/physics.c#L141) `tick()`<br>[`mjrt/resmgr.c`](../mjrt/resmgr.c#L475) `mj_msg()` |
+| `trace_logi` | [`controllers/ctl_common.c`](../controllers/ctl_common.c#L202) `ctl_compute_begin()`<br>[`controllers/ctl_common.c`](../controllers/ctl_common.c#L209) `ctl_compute_end()`<br>[`mjrt/physics.c`](../mjrt/physics.c#L141) `tick()`<br>[`mjrt/resmgr.c`](../mjrt/resmgr.c#L475) `mj_msg()` |
 | `trace_logf` | [`mjrt/events.c`](../mjrt/events.c#L69) `event()` |
 
 ### Supervision
