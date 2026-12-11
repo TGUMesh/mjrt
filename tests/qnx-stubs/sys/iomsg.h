@@ -10,6 +10,7 @@
 #define _IO_FLAG_RD          0x00000001
 #define _IO_FLAG_WR          0x00000002
 #define _IO_XTYPE_NONE       0x00000000
+#define _IO_XTYPE_READDIR    0x00000009   /* QNX 8.0: enum _io_msg_xtypes */
 #define _IO_XTYPE_MASK       0x000000ff
 struct _io_msg     { uint16_t type, combine_len, mgrid, subtype; };
 struct _io_read    { uint16_t type, combine_len; uint32_t nbytes; uint32_t xtype; uint32_t zero; };

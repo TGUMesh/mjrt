@@ -11,7 +11,10 @@ The map is generated from the source by
 
 ## See it on the target
 
-Log in to the QNX target (`ssh root@<target>`, or the QEMU console) while mjrt runs:
+Log in to the QNX target (`ssh root@<target>`, or the QEMU console) while mjrt runs. Every
+command below was run on QNX 8.0 in QEMU on December 10, 2026, except the two marked "secure
+image", which need an image built with a security policy; the results are in
+[`TEST_RESULTS.md`](TEST_RESULTS.md#5-on-qnx-80).
 
 | Command | What it shows |
 |---|---|
@@ -24,7 +27,7 @@ Log in to the QNX target (`ssh root@<target>`, or the QEMU console) while mjrt r
 | `slog2info \| grep -A3 mjrt` | mjrt's events in the QNX system logger |
 | `/data/mjrt/bin/mjrt-trace.sh 2` | A two-second tracelogger capture: our pulse → step → reply markers among the kernel events (open the `.kev` file in the System Profiler) |
 | `pidin -f an_` (secure image) | Security types: `mjrt_t`, `mjweb_t`, and the controllers' locked-down run type |
-| Viewer **Escape** button (secure image) | Every file and network attempt by the controller refused ([`SECURITY.md`](SECURITY.md)) |
+| Viewer **Escape** button (secure image) | The controller's network connection refused by the policy, root's file refused by its mode ([`SECURITY.md`](SECURITY.md)) |
 
 ## Configuration
 
@@ -33,6 +36,7 @@ Log in to the QNX target (`ssh root@<target>`, or the QEMU console) while mjrt r
 | [`qnx/slm-mjrt.xml`](../qnx/slm-mjrt.xml) | System Launch and Monitor: start order (`waitfor`), session dependencies, users, environment, security types (`<SLM:type>`), restart on failure |
 | [`qnx/mjrt-start.sh`](../qnx/mjrt-start.sh) | A separate SLM instance (`slm -n`), `-R 60/min` restart budget, `waitfor`, `slmctl` |
 | [`qnx/mjrt.secpol`](../qnx/mjrt.secpol), [`scripts/secpol-review.py`](../scripts/secpol-review.py) | Security policy: recorded with `secpolgenerate`, reviewed, enforced with `mkqnximage --secpol=secure` |
+| [`qnx/secpol-qemu-x86_64/`](../qnx/secpol-qemu-x86_64) | The policy recorded on QNX 8.0 in QEMU and enforced in the tests, with its review |
 | [`qnx/mjrt-trace.sh`](../qnx/mjrt-trace.sh) | `tracelogger` capture and `traceprinter` |
 | [`ports/mujoco/`](../ports/mujoco) | QNX recursive makefiles (`common.mk`, `nto-*` variants), `qcc`/`q++` CMake toolchain, `qnxtests.sh` for the target |
 | [`cmake/qnx.toolchain.cmake`](../cmake/qnx.toolchain.cmake) | Building mjrt, the controllers and mjweb with the SDP |
@@ -50,8 +54,8 @@ Log in to the QNX target (`ssh root@<target>`, or the QEMU console) while mjrt r
 | `MsgReceivePulse` | [`mjrt/physics.c`](../mjrt/physics.c#L273) `physics_main()` |
 | `MsgSend` | [`controllers/ctl_common.c`](../controllers/ctl_common.c#L105) `ctl_open()`<br>[`controllers/ctl_common.c`](../controllers/ctl_common.c#L139) `ctl_step()` |
 | `MsgReply` | [`mjrt/physics.c`](../mjrt/physics.c#L128) `reply_to_controller()`<br>[`mjrt/resmgr.c`](../mjrt/resmgr.c#L225) `read_dir()` |
-| `MsgError` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L492) `mj_unblock()` |
-| `_RESMGR_NOREPLY` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L227) `read_dir()`<br>[`mjrt/resmgr.c`](../mjrt/resmgr.c#L477) `mj_msg()`<br>[`mjrt/resmgr.c`](../mjrt/resmgr.c#L493) `mj_unblock()` |
+| `MsgError` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L497) `mj_unblock()` |
+| `_RESMGR_NOREPLY` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L227) `read_dir()`<br>[`mjrt/resmgr.c`](../mjrt/resmgr.c#L482) `mj_msg()`<br>[`mjrt/resmgr.c`](../mjrt/resmgr.c#L498) `mj_unblock()` |
 
 ### Timers and pulses
 
@@ -82,19 +86,19 @@ Log in to the QNX target (`ssh root@<target>`, or the QEMU console) while mjrt r
 
 | API | Called in |
 |---|---|
-| `dispatch_create_channel` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L531) `resmgr_start()` |
-| `secpol_resmgr_attach` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L563) `resmgr_start()` |
-| `resmgr_attach` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L569) `resmgr_start()` |
-| `iofunc_func_init` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L540) `resmgr_start()` |
-| `iofunc_attr_init` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L548) `resmgr_start()` |
+| `dispatch_create_channel` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L536) `resmgr_start()` |
+| `secpol_resmgr_attach` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L568) `resmgr_start()` |
+| `resmgr_attach` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L574) `resmgr_start()` |
+| `iofunc_func_init` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L545) `resmgr_start()` |
+| `iofunc_attr_init` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L553) `resmgr_start()` |
 | `iofunc_open` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L140) `mj_open()` |
 | `iofunc_ocb_attach` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L148) `mj_open()` |
-| `iofunc_ocb_detach` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L516) `mj_close_ocb()` |
+| `iofunc_ocb_detach` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L521) `mj_close_ocb()` |
 | `iofunc_read_verify` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L266) `mj_read()` |
-| `iofunc_write_verify` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L396) `mj_write()` |
-| `iofunc_unblock_default` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L495) `mj_unblock()` |
-| `thread_pool_create` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L592) `resmgr_start()` |
-| `thread_pool_start` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L593) `resmgr_start()` |
+| `iofunc_write_verify` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L401) `mj_write()` |
+| `iofunc_unblock_default` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L500) `mj_unblock()` |
+| `thread_pool_create` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L597) `resmgr_start()` |
+| `thread_pool_start` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L598) `resmgr_start()` |
 
 ### Security policies
 
@@ -113,14 +117,14 @@ Log in to the QNX target (`ssh root@<target>`, or the QEMU console) while mjrt r
 
 | API | Called in |
 |---|---|
-| `trace_logi` | [`controllers/ctl_common.c`](../controllers/ctl_common.c#L200) `ctl_compute_begin()`<br>[`controllers/ctl_common.c`](../controllers/ctl_common.c#L207) `ctl_compute_end()`<br>[`mjrt/physics.c`](../mjrt/physics.c#L141) `tick()`<br>[`mjrt/resmgr.c`](../mjrt/resmgr.c#L470) `mj_msg()` |
+| `trace_logi` | [`controllers/ctl_common.c`](../controllers/ctl_common.c#L200) `ctl_compute_begin()`<br>[`controllers/ctl_common.c`](../controllers/ctl_common.c#L207) `ctl_compute_end()`<br>[`mjrt/physics.c`](../mjrt/physics.c#L141) `tick()`<br>[`mjrt/resmgr.c`](../mjrt/resmgr.c#L475) `mj_msg()` |
 | `trace_logf` | [`mjrt/events.c`](../mjrt/events.c#L69) `event()` |
 
 ### Supervision
 
 | API | Called in |
 |---|---|
-| `kill` | [`mjrt/physics.c`](../mjrt/physics.c#L186) `tick()`<br>[`mjrt/resmgr.c`](../mjrt/resmgr.c#L335) `do_command()` |
+| `kill` | [`mjrt/physics.c`](../mjrt/physics.c#L186) `tick()`<br>[`mjrt/resmgr.c`](../mjrt/resmgr.c#L340) `do_command()` |
 
 <!-- END GENERATED -->
 

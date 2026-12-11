@@ -112,8 +112,9 @@ slog2info | grep mjrt                                 # the same events, in the 
 - **MuJoCo's own unit tests on QNX:** pass/fail counts, the full push map and the policy's evaluation
   are in [`docs/TEST_RESULTS.md`](docs/TEST_RESULTS.md).
 - **Porting notes:** [`docs/PORTING.md`](docs/PORTING.md). It covers why the port turns LTO off and
-  adds `-ffp-contract=off` back for QCC, and the two small patches: QNX has no per-thread locales,
-  and MuJoCo's CMake package asks for OpenGL that QNX doesn't have.
+  adds `-ffp-contract=off` back for QCC, and the four small patches: QNX has no per-thread locales,
+  MuJoCo's CMake package asks for OpenGL that QNX doesn't have, `localtime_r()` is chosen by a
+  macro QNX doesn't define, and the OpenGL loader uses `dl_iterate_phdr()`.
 
 Per the hackathon rules there are **no benchmarks of QNX and no comparisons with other operating
 systems** here. The timing numbers are only our own software's statistics, measured inside a
@@ -123,7 +124,14 @@ virtual machine.
 
 ### On QNX in QEMU (Windows 11 + WSL 2)
 
-You need a free [myQNX](https://www.qnx.com/getqnx) license for QNX SDP 8.0.
+First, in a browser:
+
+1. Request the free non-commercial license for QNX SDP 8.0 at [qnx.com/getqnx](https://www.qnx.com/getqnx)
+   (it needs a myQNX account). When it's ready, accept it and deploy it to yourself in the
+   [myQNX License Manager](https://www.qnx.com/account/dashboard/).
+2. Download the QNX Software Center installer for **Linux hosts**, `qnx-setup-<version>-linux.run`,
+   from [myQNX downloads](https://www.qnx.com/download/group.html?programid=29178). The SDP runs
+   inside WSL, so it needs the Linux version.
 
 ```powershell
 wsl --install -d Ubuntu-24.04
@@ -134,11 +142,11 @@ In WSL, with this repository cloned to `~/mjrt`:
 ```bash
 cd ~/mjrt
 bash scripts/setup-wsl.sh        # QEMU, libvirt bridge, build tools, Node.js, Python venv; then: wsl --shutdown, reopen
-# Install QNX SDP 8.0 into ~/qnx800 with the QNX Software Center (Linux version, inside WSL).
+bash scripts/install-qnx-sdp.sh /mnt/c/Users/<you>/Downloads/qnx-setup-*-linux.run   # QNX SDP 8.0 into ~/qnx800
 source ~/qnx800/qnxsdp-env.sh
 scripts/build-all.sh             # muslflt + MuJoCo 4.1.0 + mjrt + viewer, staged in build/stage-x86_64
 
-mkdir -p ~/qnx-vm && (cd ~/qnx-vm && mkqnximage --type=qemu --arch=x86_64 --run=-h)
+mkdir -p ~/qnx-vm && (cd ~/qnx-vm && mkqnximage --type=qemu --arch=x86_64 --cpu=4 --ram=6G --run=-h)   # QNX boots in the background; keep this terminal open
 scripts/deploy-qemu.sh --image-dir ~/qnx-vm --tunnel
 ```
 

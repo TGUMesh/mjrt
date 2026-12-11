@@ -69,8 +69,12 @@ def review(text):
                    "to the policy (it adds ctl_run_t), then run this review again.")
     else:
         out.append("ok   lockdown: controllers switch from ctl_t to %s" % run_type)
+        # A rule grants something to its subject, the type after the keyword
+        # ("allow ctl_t__run ..."). ctl_t's own rule names the run type as the type it
+        # may switch to ("settypeid:ctl_t__run"); that grants the run type nothing.
         run_rules = [s for s in stmts
-                     if mentions(s, run_type) and s.split()[0] not in ("type", "derive_type")]
+                     if s.split()[0] not in ("type", "derive_type")
+                     and len(s.split()) > 1 and s.split()[1] == run_type]
         if run_rules:
             ok = False
             out.append("FAIL %s has %d rule(s). The controller did these after locking itself "

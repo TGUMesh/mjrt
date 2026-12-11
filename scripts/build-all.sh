@@ -125,11 +125,18 @@ cp "$BUILD-loopback/loopback_quadruped" "$BUILD-loopback/loopback_policy" "$STAG
 if [ "$TESTS" = ON ]; then
     step "MuJoCo unit tests -> build/mujoco-tests-$ARCH"
     T=$REPO/build/mujoco-tests-$ARCH
-    B=$REPO/ports/mujoco/$VARIANT/build
+    # MuJoCo writes its programs and libraries to the install directories the port sets
+    # (common.mk: CMAKE_INSTALL_BINDIR/LIBDIR = <cpu>/usr/local/bin and lib), in the build tree.
+    B=$REPO/ports/mujoco/$VARIANT/build/$ARCH/usr/local
     rm -rf "$T" && mkdir -p "$T/bin" "$T/lib"
     cp "$B"/bin/*_test "$T/bin/"
     cp -a "$B"/lib/libmujoco.so* "$T/lib/"
-    [ -d "$B/lib/mujoco_plugin" ] && cp -a "$B/lib/mujoco_plugin" "$T/lib/"
+    if [ -d "$B/lib/mujoco_plugin" ]; then cp -a "$B/lib/mujoco_plugin" "$T/lib/"; fi
+    # The package:// resource provider is a plugin library of its own; upstream runs
+    # package_uri_test with MUJOCO_PLUGIN_DIR set to its directory (qnxtests.sh does too).
+    if [ -f "$B/lib/libpackage_uri.so" ]; then
+        mkdir -p "$T/lib/package_uri" && cp -a "$B"/lib/libpackage_uri.so* "$T/lib/package_uri/"
+    fi
     cp -a "$WS/mujoco/test" "$WS/mujoco/model" "$T/"
     cp "$REPO/ports/mujoco/qnxtests.sh" "$T/"
     echo "test binaries: $(ls "$T/bin" | wc -l)"

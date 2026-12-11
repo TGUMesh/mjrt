@@ -5,7 +5,7 @@ biomechanics: the `libmujoco` library and its plugins. This port builds MuJoCo 4
 upstream source for QNX SDP 8.0 (x86_64 and aarch64le).
 
 **Note**: the build applies the patches in `patches/` to the MuJoCo source before configuring
-(once; a patch that no longer applies stops the build). There are two:
+(once; a patch that no longer applies stops the build). There are four:
 
 - `0001`: QNX's C library has no per-thread locales (`newlocale()`/`uselocale()`), which MuJoCo's
   XML reader uses to force the "C" locale. QNX offers only its built-in C locales, so the patch
@@ -14,6 +14,15 @@ upstream source for QNX SDP 8.0 (x86_64 and aarch64le).
   desktop form. Only the simulate library needs it, and the port doesn't build simulate, so the
   patch requires OpenGL only when simulate is built. Without it, `find_package(mujoco)` fails on
   QNX.
+- `0003`: MuJoCo picks `localtime_r()` by platform macro. QNX has it, but QNX code is compiled
+  with `_QNX_SOURCE`, not `_POSIX_C_SOURCE`, so no branch matched; the patch adds `__QNX__`.
+- `0004`: MuJoCo's OpenGL loader finds libEGL/libGL with `dl_iterate_phdr()` from `<link.h>`,
+  which QNX doesn't have. On QNX the patch `dlopen()`s `libEGL.so` directly. (The engine only
+  loads OpenGL when a program renders.)
+
+`project_hooks.cmake` also fixes two fetched dependencies without patching them: miniz is built
+as GNU C90, because QNX's headers use `inline`, and googletest is linked with `libregex`, where
+QNX keeps the POSIX regex functions.
 
 **Note**: QNX ports are only supported from a **Linux host** operating system.
 
@@ -103,11 +112,12 @@ source tree (`test/` and `model/`, about 30 MB). Copy them to the target in this
 
 ```bash
 TARGET_HOST=<target-ip-address-or-hostname>
-BUILD=~/qnx_workspace/build-files/ports/mujoco/nto-x86_64-o/build
+BUILD=~/qnx_workspace/build-files/ports/mujoco/nto-x86_64-o/build/x86_64/usr/local
 
-ssh qnxuser@$TARGET_HOST "mkdir -p mujoco/bin mujoco/lib"
+ssh qnxuser@$TARGET_HOST "mkdir -p mujoco/bin mujoco/lib/package_uri"
 scp $BUILD/bin/*_test qnxuser@$TARGET_HOST:mujoco/bin
 scp -r $BUILD/lib/libmujoco.so* $BUILD/lib/mujoco_plugin qnxuser@$TARGET_HOST:mujoco/lib
+scp $BUILD/lib/libpackage_uri.so* qnxuser@$TARGET_HOST:mujoco/lib/package_uri
 scp -r ~/qnx_workspace/mujoco/test ~/qnx_workspace/mujoco/model qnxuser@$TARGET_HOST:mujoco
 scp ~/qnx_workspace/build-files/ports/mujoco/qnxtests.sh qnxuser@$TARGET_HOST:mujoco
 ```
@@ -124,4 +134,11 @@ chmod +x qnxtests.sh
 `qnxtests.sh` runs every `*_test` binary from MuJoCo's `test/` directory (the working
 directory MuJoCo's CMake uses), writes a log and a googletest XML report per binary to
 `results/`, and prints the number of passed and failed test binaries and test cases.
-MuJoCo's benchmark targets (`*_benchmark_test`) are skipped.
+MuJoCo's benchmark and performance targets (`*_benchmark_test`, `*_performance_test`) are
+skipped. `package_uri_test` runs with `MUJOCO_PLUGIN_DIR=lib/package_uri`, as MuJoCo's CMake
+runs it.
+
+Two tests allocate more than 2 GB on purpose, and QNX commits memory when it is allocated, so
+give the target at least 4 GB (for QEMU, `mkqnximage --ram=6G`). On QNX 8.0 x86_64 in QEMU,
+all 66 test programs pass: 3,335 tests passed, 0 failed, and 2 skipped by MuJoCo's own platform
+checks (page-protection access tracking, and the `de_DE.UTF-8` locale).

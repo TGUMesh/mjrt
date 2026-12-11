@@ -60,15 +60,17 @@ void ctl_settle(const char *who, int ms)
  * priority and locked its memory, and holds its connection to mjrt. The call
  * switches the process to the type the security policy derives from ctl_t for
  * "run" (secpolgenerate names it ctl_t__run when it records the policy). That type
- * has no rules: the open connection to mjrt keeps working, but every new open() or
- * socket() is refused, even for files that are world-readable. Without a policy in
- * force the call fails and the controller relies on running as an unprivileged
- * user (docs/SECURITY.md). */
+ * has no rules: the open connection to mjrt keeps working, but connecting to any
+ * service that is not public is refused, the network stack included. Files are not
+ * covered: QNX's filesystems serve every process on a public channel, so the file
+ * modes and the controller's user ID still decide what it can read. Without a policy
+ * in force the call fails and the controller relies on its user ID alone
+ * (docs/SECURITY.md). */
 static void ctl_lockdown(mjrt_client_t *c)
 {
 #ifdef MJRT_USE_SECPOL
     if (secpol_transition_type(NULL, NULL, 0) == 0) {
-        ctl_note(c, "security policy: now in run type, may talk to mjrt only");
+        ctl_note(c, "security policy: now in run type, no network, no private services");
     } else {
         ctl_note(c, "security policy: no type change (%s), isolated by user ID only", strerror(errno));
     }

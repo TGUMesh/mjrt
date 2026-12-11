@@ -48,7 +48,7 @@ kill, hang and crash their controllers, and watch QNX keep them safe.
 ### What you'll learn
 
 * How MuJoCo 4.1, a C++20 library, was ported with the qnx-ports `build-files` structure, and the
-  two small patches it needed
+  four small patches it needed
 * How to step a simulation from a QNX timer pulse on a `SCHED_FIFO` thread
 * How a **deferred `MsgReply()`** locks a separate controller process to the physics clock
 * How a **resource manager** makes a running simulation readable and writable with `cat` and
@@ -70,7 +70,7 @@ kill, hang and crash their controllers, and watch QNX keep them safe.
 ---
 
 ## Set up WSL, QEMU and QNX SDP 8.0
-Duration: 15:00
+Duration: 25:00
 
 1. In PowerShell, install Ubuntu 24.04 under WSL 2:
 
@@ -103,9 +103,28 @@ Duration: 15:00
     wsl --shutdown
     ```
 
-4. Reopen Ubuntu. Install the **QNX Software Center** for Linux inside WSL, then use it to install
-   **QNX Software Development Platform 8.0** into `~/qnx800`. Load the SDP's environment in every
-   new shell you build from:
+4. In a browser, request the free non-commercial license for QNX SDP 8.0 at
+   [qnx.com/getqnx](https://www.qnx.com/getqnx). It needs a myQNX account. When QNX tells you the
+   license is ready, accept it and deploy it to yourself in the
+   [myQNX License Manager](https://www.qnx.com/account/dashboard/). Then download the QNX Software
+   Center installer for **Linux hosts**, `qnx-setup-<version>-linux.run`, from
+   [myQNX downloads](https://www.qnx.com/download/group.html?programid=29178). The SDP runs inside
+   WSL, so it needs the Linux version.
+
+5. Reopen Ubuntu and install **QNX Software Development Platform 8.0** with the project's script.
+   Give it the installer you downloaded, replacing `<you>` with your Windows user name:
+
+    ```bash
+    cd ~/mjrt
+    bash scripts/install-qnx-sdp.sh /mnt/c/Users/<you>/Downloads/qnx-setup-*-linux.run
+    ```
+
+    QNX's installer asks you to accept QNX's license terms, and installs the Software Center into
+    `~/qnx`. The script then asks for your myQNX login. It installs SDP 8.0 into `~/qnx800` with the
+    Software Center's command-line tool, the way QNX's own port CI does, and adds the QEMU target
+    packages. Your login stays in a file only you can read, deleted when the script ends.
+
+6. Load the SDP's environment in every new shell you build from:
 
     ```bash
     source ~/qnx800/qnxsdp-env.sh
@@ -155,7 +174,7 @@ cat build/qnx-facts-x86_64.txt
 Duration: 5:00
 
 Open `ports/mujoco/common.mk` and `ports/mujoco/patches/` while you read this. MuJoCo builds with
-CMake, and four things needed care.
+CMake, and five things needed care.
 
 **1. CMake doesn't call the QNX compiler GCC.** With `qcc`/`q++`, CMake's compiler ID is `QCC`,
 so MuJoCo's GCC/Clang-only settings are skipped. One of them matters:
@@ -171,7 +190,7 @@ every test binary right after building it, on the build machine, which can't run
 The port sets `CMAKE_GTEST_DISCOVER_TESTS_DISCOVERY_MODE=PRE_TEST`. `qnxtests.sh` runs the tests
 on the target instead.
 
-**4. Two small source patches.** `common.mk` applies them once, before configuring:
+**4. Four small source patches.** `common.mk` applies them once, before configuring:
 
 * `0001`: MuJoCo switches to the "C" locale while reading XML using `newlocale()`/`uselocale()`.
   QNX's C library documents neither, and offers only its built-in C locales, so numbers always
@@ -180,11 +199,21 @@ on the target instead.
   `find_package(mujoco)` must find desktop OpenGL, which QNX doesn't have. Only MuJoCo's
   `simulate` library needs it, and the port doesn't build it. The patch makes the dependency
   conditional.
+* `0003`: MuJoCo picks `localtime_r()` by platform macro. QNX has it, but QNX code is built with
+  `_QNX_SOURCE`, not `_POSIX_C_SOURCE`, so no branch matched and the build stopped at `#error`.
+* `0004`: MuJoCo's OpenGL loader includes `<link.h>` and walks the loaded libraries with
+  `dl_iterate_phdr()`, which QNX doesn't have. On QNX it `dlopen()`s `libEGL.so` directly.
 
-Neither patch changes anything on other platforms.
+No patch changes anything on other platforms.
 
-> **Check it yourself:** `build/qnx-facts-x86_64.txt` says whether this SDP has per-thread
-> locales. If it does, patch `0001` can be dropped.
+> **Check it yourself:** `cat build/qnx-facts-x86_64.txt`. On SDP 8.0 it says `<stdlib.h>`
+> declares `aligned_alloc()` and that `newlocale()`/`uselocale()` are not available, which is
+> why patch `0001` is needed.
+
+**5. Two dependencies, fixed without patches.** `project_hooks.cmake` runs after every CMake
+`project()`, so it can adjust the libraries MuJoCo fetches. miniz asks for strict C90, but QNX
+8.0's `<time.h>` uses `inline`, so miniz is built as GNU C90. googletest calls the POSIX regex
+functions, which QNX keeps in `libregex`, so gtest is linked with it.
 
 ---
 
@@ -195,12 +224,16 @@ Duration: 5:00
 
     ```bash
     mkdir -p ~/qnx-vm && cd ~/qnx-vm
-    mkqnximage --type=qemu --arch=x86_64 --run=-h
+    mkqnximage --type=qemu --arch=x86_64 --cpu=4 --ram=6G --run=-h
     ```
 
-    If this keeps your terminal busy, open a second Ubuntu terminal for the next steps (run
-    `source ~/qnx800/qnxsdp-env.sh` there too). `mkqnximage --getip`, run in `~/qnx-vm`, prints the
-    VM's address.
+    With `--run=-h`, QEMU runs in the background and writes the VM's console to
+    `output/qemu.out`. Keep this terminal open: QEMU stops when it closes. In `~/qnx-vm`,
+    `mkqnximage --getip` prints the VM's address and `mkqnximage --stop` stops the VM.
+
+    `--cpu=4` leaves CPU 1 to the physics thread. 6 GB is for MuJoCo's own unit tests, two of
+    which allocate more than 2 GB on purpose; mjrt alone runs in 2 GB. Changing `--cpu` or
+    `--ram` rebuilds the image, and a rebuilt image empties `/data`, so deploy again.
 
 2. Copy the stage to the VM, start mjrt, and forward the viewer to Windows:
 
@@ -399,8 +432,10 @@ mkdir -p ~/qnx-vm-secpol && cd ~/qnx-vm-secpol
 mkqnximage --type=qemu --arch=x86_64 --secpol=open --run=-h
 cd ~/mjrt && scripts/deploy-qemu.sh --image-dir ~/qnx-vm-secpol --secpol --tunnel
 
-# 2. exercise everything except the escape fault (second terminal)
+# 2. exercise everything except the escape fault (second terminal), then deploy once more,
+#    so stopping mjrt is recorded too
 scripts/demo.sh --learn
+scripts/deploy-qemu.sh --image-dir ~/qnx-vm-secpol --secpol
 
 # 3. fetch and review the recorded policy
 cd ~/qnx-vm-secpol
@@ -423,8 +458,13 @@ reports the results in the event log. Compare the two images:
 | Attempt | User ID only | With the policy |
 |---|---|---|
 | Read a root-only file | refused | refused |
-| Read `/etc/passwd` | allowed | refused |
+| Read `/etc/passwd` | allowed | allowed |
 | Open a TCP connection | allowed | refused |
+
+Why can it still read `/etc/passwd`? A secpol type decides which *services* a process may
+connect to. QNX's filesystem driver serves everyone on a public channel, so files stay under
+the ordinary file modes and user IDs. The network stack is not public, so the policy can shut
+the controller out of it.
 
 The robot keeps standing: the controller still talks to mjrt.
 
@@ -463,11 +503,12 @@ eight pushes, and the cart-pole's swing-up.
 Duration: 2:00
 
 Stop the demo from the QNX shell with `/data/mjrt/bin/mjrt-stop.sh`. Shut the VM down with
-`shutdown`, and press Ctrl-C in the terminal running the tunnel.
+`shutdown` on QNX, or `mkqnximage --stop` in `~/qnx-vm`, and press Ctrl-C in the terminal running
+the tunnel.
 
 ### What you did
 
-* Built MuJoCo 4.1 for QNX 8.0 with the `build-files` port, and saw why it needs two small patches
+* Built MuJoCo 4.1 for QNX 8.0 with the `build-files` port, and saw why it needs four small patches
 * Stepped a physics engine from a QNX timer pulse
 * Clocked a separate controller process with a deferred `MsgReply()`
 * Exposed a live simulation as files with a resource manager

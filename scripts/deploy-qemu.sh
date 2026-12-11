@@ -56,7 +56,9 @@ on_target() { "${SSH[@]}" "root@$IP" "$@"; }
 
 on_target "uname -a"
 on_target "[ -x /data/mjrt/bin/mjrt-stop.sh ] && /data/mjrt/bin/mjrt-stop.sh || true"
-on_target "mkdir -p /data/mjrt"
+# Remove the old libraries first: QNX refuses to overwrite a shared library that a process
+# still has mapped (one still exiting after mjrt-stop.sh), but unlinking it is fine.
+on_target "rm -rf /data/mjrt/lib; mkdir -p /data/mjrt"
 "${SCP[@]}" -r "$STAGE"/. "root@$IP:/data/mjrt/"
 on_target "chmod 755 /data/mjrt/bin/* /data/mjrt/tests/*"
 

@@ -6,23 +6,31 @@
 #
 #   bash scripts/setup-wsl.sh
 #
-# Not done here (needs your myQNX account): install the QNX Software Center inside
-# WSL and, with it, QNX SDP 8.0 into ~/qnx800 (see README.md, "Set up").
+# Not done here, because it needs your myQNX account: QNX SDP 8.0. Install it with
+# scripts/install-qnx-sdp.sh (see README.md, "Run it").
 set -euo pipefail
 
 sudo apt-get update
 sudo apt-get install -y \
     build-essential cmake git python3 python3-venv python3-pip curl rsync xz-utils \
-    openssh-client sshpass \
+    openssh-client sshpass net-tools \
     qemu-system-x86 qemu-utils qemu-kvm libvirt-daemon-system libvirt-clients bridge-utils
 
+# Ubuntu starts libvirtd with "--timeout 120": it exits when idle, and when it comes back
+# it does not take over the running default network again, so the network's DHCP server
+# (dnsmasq) can be lost and the QNX VM never gets an address. Keep libvirtd running.
+echo 'LIBVIRTD_ARGS=""' | sudo tee /etc/default/libvirtd >/dev/null
 sudo systemctl enable --now libvirtd
+sudo systemctl restart libvirtd
 sudo virsh net-start default 2>/dev/null || true      # already running is fine
 sudo virsh net-autostart default
 sudo mkdir -p /etc/qemu
 echo "allow virbr0" | sudo tee /etc/qemu/bridge.conf >/dev/null
 sudo chmod 640 /etc/qemu/bridge.conf
 sudo chown root:kvm /etc/qemu/bridge.conf
+# mkqnximage's run script needs QEMU's bridge helper to be setuid root, so that QEMU can
+# attach the VM to virbr0 (it stops with "qemu-bridge-helper not setuid" otherwise).
+sudo chmod u+s /usr/lib/qemu/qemu-bridge-helper
 sudo usermod -aG kvm,libvirt "$USER"
 
 if [ ! -f "$HOME/.ssh/id_ed25519" ]; then
@@ -68,4 +76,5 @@ fi
 ip -brief addr show virbr0 2>/dev/null || echo "virbr0 not up yet: try 'sudo virsh net-start default'"
 echo
 echo "Done. Log out of WSL and back in (wsl --shutdown, then wsl) for the kvm/libvirt groups."
-echo "Next: install QNX SDP 8.0, then: source ~/qnx800/qnxsdp-env.sh && scripts/build-all.sh"
+echo "Next: bash scripts/install-qnx-sdp.sh <the qnx-setup-*-linux.run you downloaded from myQNX>,"
+echo "      then: source ~/qnx800/qnxsdp-env.sh && scripts/build-all.sh"

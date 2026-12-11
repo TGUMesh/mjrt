@@ -267,11 +267,16 @@ static int mj_read(resmgr_context_t *ctp, io_read_t *msg, struct mj_ocb *ocb)
     if (status != EOK) {
         return status;
     }
-    if ((msg->i.xtype & _IO_XTYPE_MASK) != _IO_XTYPE_NONE) {
-        return ENOSYS;
-    }
+    unsigned xtype = msg->i.xtype & _IO_XTYPE_MASK;
     if (ocb->node == N_ROOT || ocb->node == N_PUSHDIR) {
+        /* QNX 8.0's readdir() sends _IO_XTYPE_READDIR; plain reads send _IO_XTYPE_NONE. */
+        if (xtype != _IO_XTYPE_NONE && xtype != _IO_XTYPE_READDIR) {
+            return ENOSYS;
+        }
         return read_dir(ctp, msg, ocb);
+    }
+    if (xtype != _IO_XTYPE_NONE) {
+        return ENOSYS;
     }
     /* Reading from offset 0 takes a fresh snapshot; continuing reads (cat with a
      * small buffer) keep serving the same one, so a reader never sees a torn state. */

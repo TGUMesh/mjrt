@@ -5,16 +5,18 @@
 #   bin/                 the *_test executables from nto-<cpu>/build/bin
 #   lib/                 libmujoco.so* from nto-<cpu>/build/lib
 #   lib/mujoco_plugin/   MuJoCo's plugin libraries from nto-<cpu>/build/lib/mujoco_plugin
+#   lib/package_uri/     libpackage_uri.so, the package:// resource provider; as upstream's
+#                        CMake does, package_uri_test runs with MUJOCO_PLUGIN_DIR set to it
 #   test/  model/        the test/ and model/ directories of the MuJoCo source tree
 #
-# Benchmark targets (*_benchmark_test) are skipped: this script reports pass/fail only.
+# Benchmark and performance targets (*_benchmark_test, *_performance_test) are skipped:
+# this script reports pass/fail only, never timings.
 # Uses shell built-ins only, so it runs on minimal images without sed or grep.
 
 set -f                      # no globbing when splitting gtest output lines below
 ROOT=$(pwd)
 export LD_LIBRARY_PATH="$ROOT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export TEST_SRCDIR="$ROOT"                       # test/fixture.cc finds test/ and model/ here
-export MUJOCO_PLUGIN_DIR="$ROOT/lib/mujoco_plugin"
 mkdir -p "$ROOT/results"
 
 bins_ok=0; bins_bad=0; cases_ok=0; cases_bad=0; skipped=0; failed=""
@@ -25,9 +27,11 @@ for t in "$ROOT"/bin/*_test; do
     set -f
     [ -x "$t" ] || continue
     name=${t##*/}
-    case "$name" in *_benchmark_test) skipped=$((skipped + 1)); set +f; continue ;; esac
+    case "$name" in *_benchmark_test|*_performance_test) skipped=$((skipped + 1)); set +f; continue ;; esac
     log="$ROOT/results/$name.log"
-    "$t" --gtest_output="xml:$ROOT/results/$name.xml" > "$log" 2>&1
+    plugins="$ROOT/lib/mujoco_plugin"
+    case "$name" in package_uri_test) plugins="$ROOT/lib/package_uri" ;; esac
+    MUJOCO_PLUGIN_DIR="$plugins" "$t" --gtest_output="xml:$ROOT/results/$name.xml" > "$log" 2>&1
     rc=$?
     p=0; f=0
     while IFS= read -r line; do
@@ -48,7 +52,7 @@ done
 set -f
 
 echo
-echo "test binaries: $bins_ok passed, $bins_bad failed ($skipped benchmark targets not run)"
+echo "test binaries: $bins_ok passed, $bins_bad failed ($skipped benchmark/performance targets not run)"
 echo "test cases:    $cases_ok passed, $cases_bad failed"
 [ -n "$failed" ] && echo "failed binaries:$failed"
 [ "$bins_bad" -eq 0 ]

@@ -27,6 +27,15 @@ if ! command -v slm >/dev/null 2>&1; then
 fi
 
 mkdir -p "$ROOT/log"
+# SLM opens each component's stderr log after switching to the component's user, and the
+# log directory belongs to root. Give each unprivileged component its own log file, so it
+# can write that file and nothing else in the directory.
+for f in ctl-quadruped:user1 ctl-cartpole:user1 mjweb:qnxuser; do
+    log="$ROOT/log/${f%%:*}.log"
+    touch "$log"
+    chown "${f#*:}" "$log"
+    chmod 640 "$log"
+done
 # The file a compromised controller tries to read when the viewer injects "Escape".
 if [ ! -f "$ROOT/secret.txt" ]; then
     echo "mjrt demo secret: no controller may ever read this file" > "$ROOT/secret.txt"
