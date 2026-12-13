@@ -225,9 +225,9 @@ char *export_state_json(size_t *len)
     sb_vec(&s, sn.sensor, g.nsensordata, "%.3f");
     const mjrt_env_t *e = &sn.env;
     sb_printf(&s, ",\"env\":{\"payload\":%d,\"load\":%.2f,\"ramp\":%.2f,\"wind\":%.1f,\"wind_deg\":%.0f,"
-                  "\"gust\":%.2f,\"wind_now\":%.1f,\"floor\":\"%s\",\"ambient\":%.0f,\"up\":%d,\"down\":%d,\"motor_c\":",
+                  "\"gust\":%.2f,\"wind_now\":%.1f,\"floor\":\"%s\",\"terrain\":\"%s\",\"ambient\":%.0f,\"up\":%d,\"down\":%d,\"motor_c\":",
               e->body, e->load, e->ramp, e->wind, e->wind_deg, e->gust, e->wind_now,
-              env_floor_name(e->floor), e->ambient, e->up, e->down);
+              env_floor_name(e->floor), env_terrain_name(e->terrain), e->ambient, e->up, e->down);
     sb_vec(&s, e->temp, g.nu, "%.0f");
     sb_printf(&s, ",\"motor_scale\":");
     sb_vec(&s, e->scale, g.nu, "%.2f");
@@ -346,6 +346,7 @@ char *export_env_text(size_t *len)
     sb_printf(&s, "wind     %.1f m/s towards %.0f deg, gust %.2f (now %.1f m/s)\n",
               e->wind, e->wind_deg, e->gust, e->wind_now);
     sb_printf(&s, "floor    %s\n", env_floor_name(e->floor));
+    sb_printf(&s, "terrain  %s\n", env_terrain_name(e->terrain));
     sb_printf(&s, "ambient  %.0f C\n", e->ambient);
     for (int i = 0; i < g.nu; i++) {
         sb_printf(&s, "motor    %-16s %5.1f C  %3.0f%%\n", name_or(g.m, mjOBJ_ACTUATOR, i, "?"),

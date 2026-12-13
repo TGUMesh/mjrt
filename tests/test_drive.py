@@ -46,7 +46,8 @@ def standing():
 def test_bad_commands_are_refused(line):
     before = last_event()
     assert cmd(line) == 400
-    assert new_events(before) == []
+    # (A busy VM can miss a deadline at any time, and the log says so: that is not what this is about.)
+    assert not [e for e in new_events(before) if e.startswith(("command:", "controller says: walking", "controller says: jumped"))]
 
 
 @pytest.mark.parametrize("line", ["walk 1.2", "walk -1.2", "walk 0 0.4", "walk 0 -0.4", "walk 0 0 1.5", "walk 0 0 -1.5",
@@ -183,3 +184,99 @@ def test_a_fallen_robot_says_so():
     cmd("walk 0.5")
     cmd("jump")
     wait(lambda s: any("I have fallen over" in e for e in new_events(before)), 3, "the note")
+
+
+# ------------------------------------------------------------------ rough ground (mjrt/env.c: terrain)
+
+def terrain_at(s, name):
+    """Where the body terrain_<name> is: the two terrain bodies are the model's last ones."""
+    n = len(s["xpos"]) // 3
+    b = n - 2 if name == "ramp" else n - 1
+    return s["xpos"][3 * b:3 * b + 3]
+
+
+@pytest.mark.parametrize("line", ["terrain", "terrain stairs", "terrain ramp 2"])
+def test_unknown_terrain_is_refused(line):
+    assert cmd(line) == 400
+    assert state()["env"]["terrain"] == "flat"
+
+
+def test_terrain_comes_in_front_of_the_robot_and_leaves():
+    assert cmd("walk 0 0 1.2") in OK
+    run_for(1.5)
+    cmd("stop")
+    run_for(1.5)
+    assert cmd("terrain bumps") in OK
+    s = run_for(0.2)
+    x, y, z = terrain_at(s, "bumps")
+    ahead = (x - s["qpos"][0], y - s["qpos"][1])
+    assert s["env"]["terrain"] == "bumps" and z == 0.0
+    assert abs(math.hypot(*ahead) - 0.6) < 0.05 and abs(math.atan2(ahead[1], ahead[0]) - heading(s)) < 0.1
+    assert cmd("terrain ramp") in OK
+    s = run_for(0.2)
+    assert terrain_at(s, "bumps")[2] < -5 and terrain_at(s, "ramp")[2] == 0.0, "one at a time"
+    epoch = s["epoch"]
+    cmd("reset stand")
+    s = wait(lambda s: s["epoch"] != epoch, 5, "the reset")
+    assert s["env"]["terrain"] == "ramp" and abs(terrain_at(s, "ramp")[0] - 0.6) < 0.05, "in front of it again"
+    assert cmd("env clear") in OK
+    s = run_for(0.2)
+    assert s["env"]["terrain"] == "flat" and terrain_at(s, "ramp")[2] < -5
+
+
+def test_walks_up_the_ramp_and_down_again():
+    before = last_event()
+    assert cmd("terrain ramp") in OK and cmd("walk 0.6") in OK
+    s = wait(lambda s: s["qpos"][0] > 2.2, 8, "reaching the top")
+    assert 0.5 < height(s) < 0.6 and upright(s), s["qpos"][:3]
+    s = wait(lambda s: s["qpos"][0] > 4.2, 8, "coming down")
+    assert 0.25 < height(s) < 0.36 and upright(s), s["qpos"][:3]
+    assert not any(e.startswith("DOWN") for e in new_events(before))
+
+
+def test_stops_on_the_slope_survives_a_crash_there_and_walks_on():
+    assert cmd("terrain ramp") in OK and cmd("walk 0.6") in OK
+    wait(lambda s: s["qpos"][0] > 1.2, 8, "being on the slope")
+    cmd("stop")
+    s = run_for(3.0)
+    assert upright(s) and 0.38 < height(s) < 0.5, s["qpos"][:3]
+    assert cmd("fault kill") in OK
+    wait(lambda s: s["safe"], 2, "the safe action")
+    wait(lambda s: not s["safe"] and upright(s), 15, "standing again")
+    run_for(2.0)
+    assert cmd("walk 0.6") in OK
+    s = wait(lambda s: s["qpos"][0] > 2.2, 8, "reaching the top")
+    assert upright(s) and height(s) > 0.5, s["qpos"][:3]
+
+
+def test_crosses_the_bumps_fast():
+    before = last_event()
+    assert cmd("terrain bumps") in OK and cmd("walk 1.2") in OK
+    s = wait(lambda s: s["qpos"][0] > 4.0, 8, "getting across")
+    assert upright(s) and abs(s["qpos"][1]) < 0.5, s["qpos"][:3]
+    assert not any(e.startswith("DOWN") for e in new_events(before))
+
+
+def test_jumps_on_top_of_the_ramp():
+    assert cmd("terrain ramp") in OK and cmd("walk 0.6") in OK
+    wait(lambda s: s["qpos"][0] > 2.0, 8, "reaching the top")
+    cmd("stop")
+    run_for(2.0)
+    before = last_event()
+    assert cmd("jump") in OK
+    wait(lambda s: height(s) > 0.67, 4, "leaving the ground")
+    s = run_for(2.0)
+    assert upright(s) and 0.5 < height(s) < 0.6
+    assert any("jumped" in e for e in new_events(before))
+
+
+def test_a_collapse_on_top_of_the_ramp_is_seen():
+    """The torso is then still higher than it stands on the floor: mjrt measures from the ground."""
+    assert cmd("terrain ramp") in OK and cmd("walk 0.6") in OK
+    wait(lambda s: s["qpos"][0] > 2.2, 8, "reaching the top")
+    cmd("stop")
+    run_for(2.0)
+    before = last_event()
+    assert cmd("load 35") in OK
+    wait(lambda s: s["env"]["down"], 6, "going down")
+    assert any(e.startswith("DOWN") for e in new_events(before))

@@ -1,7 +1,8 @@
-// The stress test panel: weight on the robot, wind, floor and motor heat. Everything here is a
+// The stress test panel: weight on the robot, wind, floor, rough ground and motor heat. Everything here is a
 // line written to /dev/mujoco/<scene>/cmd; the physics is mjrt's (mjrt/env.c).
 // Copyright 2026 The mjrt authors. Licensed under the Apache License, Version 2.0.
 import type { Env, Model, State } from './api';
+import { TERRAIN } from './scenes';
 
 const T_WARN = 90;          // mjrt limits the torque of a motor hotter than this (C)
 const T_CUT = 130;          // and gives it none here
@@ -67,6 +68,8 @@ export class StressPanel {
   private knee: HTMLButtonElement;
   private clear: HTMLButtonElement;
   private floors = new Map<string, HTMLButtonElement>();
+  private groundRow: HTMLElement;
+  private grounds = new Map<string, HTMLButtonElement>();
   private directions = new Map<number, HTMLButtonElement>();
   private deg = 90;
   private motors: HTMLElement;
@@ -87,7 +90,7 @@ export class StressPanel {
       return b;
     };
     const head = el('div', 'stress-head');
-    this.clear = button('ghost-btn', 'Clear', 'env clear, reset: no load, no wind, dry floor, cool motors, and the robot stands up', () => this.clearAll());
+    this.clear = button('ghost-btn', 'Clear', 'env clear, reset: no load, no wind, a dry and flat floor, cool motors, and the robot stands up', () => this.clearAll());
     head.append(el('h2', '', 'Stress test'), this.clear);
 
     const body = el('div', 'stress-body');
@@ -116,6 +119,8 @@ export class StressPanel {
     }
     floorRow.append(el('span', '', 'Floor'), seg);
     body.append(floorRow);
+    this.groundRow = el('div', 'row');
+    body.append(this.groundRow);
     this.heat = new Slider(body, 'Air temperature', 60, (v) => `${v.toFixed(0)} °C`, (v) => this.send(`heat ${v}`));
 
     this.motors = el('div', 'motors');
@@ -133,6 +138,7 @@ export class StressPanel {
     this.bars = [];
     this.motors.replaceChildren();
     if (this.root.hidden) return;
+    this.openGrounds(model.bodies.filter((b) => b.name.startsWith(TERRAIN)).map((b) => b.name.slice(TERRAIN.length)));
     const label = document.createElement('div');
     label.className = 'motors-label';
     label.textContent = 'Motor temperature, °C';
@@ -146,6 +152,24 @@ export class StressPanel {
       this.motors.append(cell);
       this.bars.push({ fill: cell.querySelector('u')!, text: cell.querySelector('b')!, cell });
     }
+  }
+
+  private openGrounds(names: string[]) {
+    this.grounds.clear();
+    this.groundRow.hidden = !names.length;
+    const label = document.createElement('span');
+    label.textContent = 'Ground';
+    const seg = document.createElement('div');
+    seg.className = 'seg';
+    for (const id of ['flat', ...names]) {
+      const b = document.createElement('button');
+      b.textContent = id[0].toUpperCase() + id.slice(1);
+      b.title = id === 'flat' ? 'terrain flat: only the floor' : `terrain ${id}: in front of the robot, whichever way it faces`;
+      b.addEventListener('click', () => this.send(`terrain ${id}`));
+      this.grounds.set(id, b);
+      seg.append(b);
+    }
+    this.groundRow.replaceChildren(label, seg);
   }
 
   close() {
@@ -162,6 +186,7 @@ export class StressPanel {
     this.heat.sync(e.ambient);
     if (e.wind > 0) this.deg = e.wind_deg;
     for (const [id, b] of this.floors) b.setAttribute('aria-selected', String(id === e.floor));
+    for (const [id, b] of this.grounds) b.setAttribute('aria-selected', String(id === e.terrain));
     for (const [deg, b] of this.directions) b.setAttribute('aria-selected', String(deg === this.deg));
     this.ramp.textContent = e.ramp ? 'Stop adding weight' : 'Add weight until it breaks';
     this.ramp.disabled = !e.ramp && !e.up;
@@ -202,5 +227,6 @@ export function downBanner(e: Env, broke: { held: number; at: number } | null): 
   if (e.motor_scale.some((x) => x < 1)) return { title: 'Down with a dead motor', detail: `The controller has no plan for a missing knee. ${clear}` };
   if (e.load > 0) return { title: `Down under ${e.load.toFixed(1)} kg`, detail: `The hind legs gave way. ${clear}` };
   if (e.wind > 0) return { title: 'Blown over', detail: `Gusts around ${e.wind.toFixed(0)} m/s. Standing still, it does not step to catch itself. ${clear}` };
+  if (e.terrain !== 'flat') return { title: 'It lost its footing', detail: `It has no map and no camera: it feels the ground only with its feet. ${clear}` };
   return { title: 'The robot is down', detail: 'Reset starts over.' };
 }

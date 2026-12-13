@@ -14,7 +14,7 @@ Draft kept in the mjrt repository (docs/codelab/). Before opening the PR to qnx/
 (as markdown/mujoco-realtime-qnx/mujoco-realtime-qnx.md):
   - make github.com/TGUMesh/mjrt public, and replace AUTHOR-NAME with the author;
   - set "published" to the day the PR is opened;
-  - add the screenshots (viewer.png, dog.png, stress.png, playground.png, profiler.png) next to this file and
+  - add the screenshots (viewer.png, dog.png, ramp.png, stress.png, playground.png, profiler.png) next to this file and
     fill in the "Screenshot" lines;
   - check every command against a fresh run.
 -->
@@ -409,6 +409,7 @@ echo "jump" > /dev/mujoco/quadruped/cmd               # a leap, as it is walking
 echo "walk 0.3 0 0.8" > /dev/mujoco/quadruped/cmd     # a curve: forward, sideways, turn (rad/s)
 echo "stop" > /dev/mujoco/quadruped/cmd
 echo "sit" > /dev/mujoco/quadruped/cmd                # also: wave, lie, stand
+echo "terrain ramp" > /dev/mujoco/quadruped/cmd       # a ramp in front of it; or bumps, or flat
 ```
 
 ![The robot dog in mid-jump, all four feet off the ground](dog.png)
@@ -416,6 +417,11 @@ echo "sit" > /dev/mujoco/quadruped/cmd                # also: wave, lie, stand
 mjrt only hands the command to the controller, with the next state. The controller decides how to
 push against the floor, 500 times a second. Kill it in the middle of a walk: mjrt's safe action
 catches the robot, SLM starts a new controller, and that one stands up and waits for orders.
+
+Now walk it up the ramp. The controller isn't told that there is one: it reads the four foot contact
+sensors, fits a plane through the places where the feet last touched the ground, and steps on that.
+
+![The robot dog walking up the ramp](ramp.png)
 
 ---
 

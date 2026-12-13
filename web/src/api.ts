@@ -23,7 +23,7 @@ export interface Stats {
 export interface Env {
   payload: number; load: number; ramp: number;
   wind: number; wind_deg: number; gust: number; wind_now: number;
-  floor: 'dry' | 'wet' | 'ice'; ambient: number; up: number; down: number;
+  floor: 'dry' | 'wet' | 'ice'; terrain: string; ambient: number; up: number; down: number;
   motor_c: number[]; motor_scale: number[];
 }
 export interface State {

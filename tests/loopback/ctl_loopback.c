@@ -16,6 +16,7 @@
  *   LOOPBACK_PUSH     "t0 duration body fx fy fz": a force on a body, in N (optional)
  *   LOOPBACK_DRIVE    "t vx vy turn; t jump; ...": what the operator asks for, from time t
  *                     on: a speed, or jump, sit, lie, stand, wave (optional)
+ *   LOOPBACK_TERRAIN  "body x y": put this mocap body there, on the floor (optional)
  *   LOOPBACK_TRACE    CSV file: time and qpos after every tick (optional)
  *   LOOPBACK_COPY     "t src dst": at simulated time t, replace file dst with a copy of
  *                     src (tests ctl_lua's reloading of its code; optional)
@@ -176,6 +177,17 @@ int ctl_open(mjrt_client_t *c, const char *scene)
             return -1;
         }
         mj_resetDataKeyframe(sim_m, sim_d, k);
+    }
+    const char *te = getenv("LOOPBACK_TERRAIN");
+    if (te && *te) {
+        char body[64];
+        double at[3] = {0.0, 0.0, 0.0};
+        int b = sscanf(te, "%63s %lf %lf", body, &at[0], &at[1]) == 3 ? mj_name2id(sim_m, mjOBJ_BODY, body) : -1;
+        if (b < 0 || sim_m->body_mocapid[b] < 0) {
+            fprintf(stderr, "loopback: bad LOOPBACK_TERRAIN \"%s\" (want: body x y)\n", te);
+            return -1;
+        }
+        memcpy(sim_d->mocap_pos + 3 * sim_m->body_mocapid[b], at, sizeof at);
     }
     mj_forward(sim_m, sim_d);
 

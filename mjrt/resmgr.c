@@ -366,7 +366,7 @@ static int do_command(char *line)
     } else {
         status = drive_command(verb, args, nargs);     /* walk, stop, jump, sit, lie, stand, wave */
         if (status == DRIVE_UNKNOWN) {
-            status = env_command(verb, args, nargs);   /* load, wind, floor, heat, motor, storm, env */
+            status = env_command(verb, args, nargs);   /* load, wind, floor, terrain, heat... */
         }
     }
     pthread_mutex_unlock(&g.lock);

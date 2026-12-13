@@ -119,6 +119,7 @@ class QuadrupedProc:
 
     def __init__(self, m: mujoco.MjModel) -> None:
         self.ctl = quad.QuadrupedController(m)
+        self.touch = int(m.sensor("FL_touch").adr[0])      # the four feet, in the model's order
         self.epoch = self.safe_from = None
         self.note = f"ctl_quadruped up: model-based control (MuJoCo {mujoco.mj_versionString()} inside the controller)"
 
@@ -129,7 +130,8 @@ class QuadrupedProc:
                 self.ctl.mode == quad.M_STAND or t - self.safe_from > 0.02)):
             self.epoch = sc.epoch
             self.ctl.restart()
-        u = self.ctl(sc.d.time, sc.d.qpos.copy(), sc.d.qvel.copy(), sc.drive.v, sc.drive.take_action())
+        u = self.ctl(sc.d.time, sc.d.qpos.copy(), sc.d.qvel.copy(), sc.drive.v, sc.drive.take_action(),
+                     sc.d.sensordata[self.touch:self.touch + 4].copy())
         if self.ctl.notes:
             self.note = self.ctl.notes[-1]
             self.ctl.notes.clear()
@@ -330,7 +332,7 @@ class Scene:
                 key = self.reset_key if self.reset_key >= 0 else self.init_key
                 self.reset_to(key)
                 self.pushes.clear()
-                self.env.on_reset()
+                self.env.on_reset(d)
                 self.drive.clear()
                 self.epoch += 1
                 self.reset_pending, self.reset_key = False, -1
@@ -488,7 +490,7 @@ class Scene:
                 if code == Drive.QUIET:
                     return 204
                 if code == Drive.UNKNOWN:
-                    code = self.env.command(verb, words[1:5])
+                    code = self.env.command(verb, words[1:5], self.d)
                 if code != 204:
                     return code
         self.event(" ".join(["command:", verb, *words[1:5]]))

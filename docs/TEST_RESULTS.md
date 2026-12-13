@@ -8,21 +8,21 @@ command in this repository, given with it, so anyone can reproduce it.
 QNX runs: QNX SDP 8.0.0 (`com.qnx.qnx800` 8.0.0.00141), image made with `mkqnximage
 --type=qemu --arch=x86_64 --cpu=4 --ram=6G`, QEMU with KVM in WSL 2 (Ubuntu 24.04) on a
 Windows 11 laptop, December 10, 2026; the Playground (section 6), the stress
-test (section 7) and driving (section 8) on December 12. Raw outputs:
+test (section 7) and driving (section 8) on December 12 and 13. Raw outputs:
 `build/*-qnx-x86_64.txt` after a run.
 
 ## Summary
 
 | Check | Where it ran | Command | Result |
 |---|---|---|---|
-| Controllers against the Python reference | Linux, GCC 12 (CI) | `pytest tests/test_loopback.py` | ✅ 11/11 (before the six driving tests) |
-| The same, with the C side running on QNX | QNX 8.0, QEMU x86_64 | `scripts/deploy-qemu.sh --loopback` | ✅ 17/17 |
+| Controllers against the Python reference | Linux, GCC 12 (CI) | `pytest tests/test_loopback.py` | ✅ 11/11 (before the ten driving tests) |
+| The same, with the C side running on QNX | QNX 8.0, QEMU x86_64 | `scripts/deploy-qemu.sh --loopback` | ✅ 21/21 |
 | MuJoCo's own unit tests on QNX | QNX 8.0, QEMU x86_64 | `qnxtests.sh` | ✅ 66/66 binaries, 3,335/3,335 tests |
 | mjrt on QNX: push, kill, hang, NaN, crash, escape | QNX 8.0, QEMU x86_64 | `scripts/demo.sh` | ✅ (escape: see 5.4) |
 | The Playground's Lua controller: examples, broken code, sandbox limits | Linux; QNX 8.0, QEMU x86_64 | `pytest tests/test_playground.py`; `deploy-qemu.sh --loopback` | ✅ 19/19 on QNX; 17/17 on Linux (before the two newest examples) |
 | The Playground on QNX: uploads, model swaps, errors, faults, upload rules | QNX 8.0, QEMU x86_64, plain and `--secpol=secure` | `scripts/demo.sh`, the viewer, `curl` | ✅ (see 6) |
 | The stress test on QNX: weight, wind, ice, heat, a dead motor | QNX 8.0, QEMU x86_64, plain and `--secpol=secure` | `pytest tests/test_stress.py`; `scripts/demo.sh` | ✅ 23/23 (see 7) |
-| Driving the quadruped on QNX: walk, turn, jump, poses | QNX 8.0, QEMU x86_64 | `pytest tests/test_drive.py` | ✅ 29/29 (see 8) |
+| Driving the quadruped on QNX: walk, turn, jump, poses, ramp and bumps | QNX 8.0, QEMU x86_64 | `pytest tests/test_drive.py` | ✅ 38/38 (see 8) |
 | MuJoCo 4.1.0 builds for QNX | SDP 8.0, x86_64 | `scripts/build-all.sh --tests` | ✅ |
 | The same for aarch64le, with mjrt | SDP 8.0, aarch64le | `scripts/build-all.sh --arch aarch64le --tests` | ✅ builds; not run (no aarch64 target) |
 | C sources compile against the QNX APIs | Linux, GCC 12 (CI) | `tests/compile_check.sh` | ✅ 13 files, no warnings |
@@ -50,6 +50,7 @@ build gives the same trajectories as the official one.
 | `test_quadruped_runs_are_identical` | Standing; 100 ms push of (60, 80, 0) N on the torso at t = 2 s; run twice | Both runs end in bit-identical `qpos` and `qvel` | ✅ |
 | `test_quadruped_push_matches_reference` (8 cases) | Standing; 100 ms push on the torso at t = 2 s, then 4 s. Cases (N/kg, direction): (4, 0°), (4, 90°), (8, 0°), (8, 45°), (8, 90°), (8, 135°), (8, 180°), (10, 90°) | Up to 8 N/kg: it ends standing, within 1e-6 of the reference. 10 N/kg sideways: it falls, as the reference does | ✅ 8/8 |
 | `test_quadruped_drives_like_the_reference` (6 cases) | Walk and stop; backwards and sideways; a curve; jump; jump while walking; sit, wave, lie, stand (5 to 15 s) | It ends standing, and the torso stays within 2 cm of the reference's path all the way | ✅ 6/6 on QNX |
+| `test_quadruped_walks_on_rough_ground` (4 cases) | Over the ramp; onto it, stop, and back down; stop, sit and jump on top; over the bumps at 1.2 m/s | It ends standing where it should, within 15 cm of the reference's path all the way | ✅ 4/4 on QNX |
 | `test_policy_swings_up_and_holds` | Cart-pole hanging down, 10 s | Upright (\|θ\| < 0.2 rad) before 3 s, held for the last 2 s, and the whole trajectory within 1e-6 of the reference | ✅ |
 
 `LOOPBACK_BIN=build-loopback pytest -q tests/test_loopback.py` (MuJoCo 4.1.0 built as in the
@@ -350,8 +351,16 @@ it on the target after the stress tests.
 | `test_a_controller_crash_while_walking` | Safe action, restart, standing again, and it does not walk until told to | ✅ |
 | `test_the_safe_action_stops_a_walk` | It sinks while mjrt holds the safe action, then gets up and goes on | ✅ |
 | `test_a_fallen_robot_says_so` | Turned over by a push, it answers `walk` with "I have fallen over: reset me first" | ✅ |
+| `test_unknown_terrain_is_refused` (3 cases) | Unknown names and extra words: refused | ✅ 3/3 |
+| `test_terrain_comes_in_front_of_the_robot_and_leaves` | 0.6 m ahead, whichever way it faces; one terrain at a time; in front of it again after a reset; gone after `env clear` | ✅ |
+| `test_walks_up_the_ramp_and_down_again` | 0.6 m/s: 25 cm up, across the top and down, upright, no DOWN event | ✅ |
+| `test_stops_on_the_slope_survives_a_crash_there_and_walks_on` | It stands on the slope, the controller is killed, the new one stands it up there and walks on to the top | ✅ |
+| `test_crosses_the_bumps_fast` | 1.2 m/s over three humps and twenty uneven slabs, upright, no DOWN event | ✅ |
+| `test_jumps_on_top_of_the_ramp` | It jumps and lands standing, 25 cm above the floor | ✅ |
+| `test_a_collapse_on_top_of_the_ramp_is_seen` | 35 kg up there: DOWN, although the torso is higher than when it stands on the floor | ✅ |
 
-`scripts/demo.sh` starts with a walk, a leap out of it (the body rose to 0.50 m), a curve and the poses.
+`scripts/demo.sh` starts with a walk, a leap out of it (the body rose to 0.50 m), a curve, the poses,
+the ramp (the torso at 0.53 m on top) and the bumps.
 It passes on the plain image and on the one that enforces the security policy, without a new rule.
 
 ### 8.2 What the Python reference can do
@@ -365,6 +374,11 @@ Single runs of [`host/mjrt_ref/quadruped.py`](../host/mjrt_ref/quadruped.py), to
 | Jump with 3 and 6 kg on its back | Rises to 0.49 and 0.48 m, lands upright |
 | Jump with 10 kg | Barely leaves the ground, stays upright |
 | Pushes of 8 N/kg for 100 ms from eight directions, while walking at 0.8 m/s | All survived |
-| Walking at 0.6 m/s with 15 kg; with 20 kg | Walks; goes down |
+| Walking at 0.6 m/s with 15, 18, 20 and 22 kg put on just before the first step | Walks |
 | Walking and jumping on ice (friction 0.1) | Falls over |
-| Twelve random sequences of commands, 26 s each | Upright at the end of all twelve |
+| 36 random sequences of commands on the flat floor, 28 s each | Upright at the end of all 36 |
+| The same with the ramp; with the bumps | Upright at the end of 33; of 35 |
+| Over the ramp at 0.6 m/s, 30 starts up to 20 degrees off its line; at 1.2 m/s | 30 of 30; 30 of 30 |
+| Over the bumps, the same | 30 of 30; 30 of 30 |
+| Straight over the ramp on a wet floor (friction 0.5), 5 starts each at 0.3, 0.6, 0.9 and 1.2 m/s | 5, 4, 1 and 2 of 5 stay upright: it slips when it goes fast |
+| Stopping every 30 cm along the ramp or the bumps, then moving on in any direction, with 0 or 8 kg on its back: 400 runs | Upright in 393. Six walked sideways off the edge of the ramp; one fell on the bumps with 8 kg |

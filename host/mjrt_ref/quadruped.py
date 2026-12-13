@@ -26,7 +26,8 @@ FEET = ("FL_foot", "FR_foot", "RL_foot", "RR_foot")
 KP = np.array([60.0, 70.0, 80.0] * 4)
 KD = np.array([2.0, 2.0, 2.5] * 4)
 STANDUP_SECONDS = 1.5
-STANCE_HEIGHT = 0.04          # a foot lower than this (m) counts as in contact
+STANCE_HEIGHT = 0.04          # a foot lower than this (m) counts as in contact,
+TOUCH = 5.0                   # and so does one whose contact sensor reads this much (N)
 DAMPING_KD = 4.0              # safe action used by mjrt: tau = -kd * qdot (1.3 s controlled sink)
 
 # drive actions (enum mjrt_action in mjrt/mjrt_proto.h)
@@ -38,6 +39,7 @@ SIT = np.array([0.0, 0.45, -1.2, 0.0, 0.45, -1.2, 0.0, 1.75, -2.6, 0.0, 1.75, -2
 LIE = np.array([0.0, 1.3, -2.65] * 4)
 WAVE = np.array([-0.12, 0.45, -1.2, 0.0, -0.75, -1.3, 0.0, 1.75, -2.6, 0.0, 1.75, -2.6])
 POSE_SECONDS, WAVE_SECONDS = 1.2, 4.0
+SIT_UP = 0.985                # standing on a slope of more than 10 degrees, it does not sit down
 
 # walking
 HIP = np.array([[0.19, 0.135], [0.19, -0.135], [-0.19, 0.135], [-0.19, -0.135]])   # a foot's place under the body
@@ -55,6 +57,9 @@ K_FOOT, D_FOOT = 500.0, 18.0  # a swinging foot: N per m, N s per m
 K_STEP = 0.12                 # step further by this much per m/s of speed error (s)
 MU, F_MAX = 0.7, 250.0        # friction the feet rely on, most force per foot (N)
 REG = np.array([0.02, 0.02, 0.002, 0.0005, 0.0005, 0.0005])   # least squares: force, moment
+SLOPE_MAX, K_GROUND = 0.45, 12.0                 # the steepest floor it believes in; how fast it learns it (1/s)
+LEVEL = 0.06                  # a floor less steep than this counts as level when it stands
+LEAN, K_LEAN, LEAN_SECONDS = 0.025, 5.0, 0.8     # weight this far from the middle of the feet (m): lean first
 STOP_CYCLES = 2               # steps in place before standing still
 BLEND_SECONDS = 0.3
 
@@ -97,6 +102,8 @@ class QuadrupedController:
     def restart(self) -> None:
         """Forget everything, so the next call stands up from wherever the robot is."""
         self.mode = M_STAND
+        self.gz, self.slope = 0.0, np.zeros(2)
+        self.posture, self.leaning = STAND, False
         self.t0: float | None = None
         self.q0: np.ndarray | None = None
         self.blend_t = -1.0
@@ -106,7 +113,7 @@ class QuadrupedController:
 
     # ------------------------------------------------------------------ per tick
     def __call__(self, t: float, qpos: np.ndarray, qvel: np.ndarray, drive=(0.0, 0.0, 0.0),
-                 action: int = ACT_NONE) -> np.ndarray:
+                 action: int = ACT_NONE, touch=(0.0, 0.0, 0.0, 0.0)) -> np.ndarray:
         m, d = self.m, self.d
         if self.t0 is None:
             self.t0, self.q0 = t, qpos[7:].copy()
@@ -125,6 +132,15 @@ class QuadrupedController:
         self.yaw = math.atan2(self.R[1, 0], self.R[0, 0])
         self.c, self.s = math.cos(self.yaw), math.sin(self.yaw)
         self.up = self.R[2, 2]
+        self.touch = [f > TOUCH for f in touch]
+        if all(self.touch) and (t == self.t0 or self.mode == M_STAND and self.leaning):
+            # after a restart, and for as long as it stands on a slope: where is the floor?
+            self.contact = [f.copy() for f in self.foot]
+            self.gz, slope = self._plane()
+            self.slope += (1.0 if t == self.t0 else K_GROUND * self.dt) * (slope - self.slope)
+            self._set_posture()
+        if self.mode == M_STAND or self.mode == M_POSE:
+            self._level()
 
         self._decide(t, drive, action)
         if self.mode == M_WALK:
@@ -152,7 +168,7 @@ class QuadrupedController:
         elif self.want != ACT_NONE and t - self.want_t > ACTION_PATIENCE:
             self.want = ACT_NONE
 
-        if self.mode != M_STAND and (self.up < 0.5 or (self.mode == M_WALK and self.p[2] < 0.15)):
+        if self.mode != M_STAND and (self.up < 0.5 or (self.mode == M_WALK and self.p[2] - self.gz < 0.15)):
             self._to_stand(t)                             # it fell: back to the stand ramp
             self.want = ACT_NONE
         if self.mode == M_STAND:
@@ -164,7 +180,7 @@ class QuadrupedController:
                 self.want = ACT_NONE
                 return
             self.told_fallen = False
-            if t - self.t0 < STANDUP_SECONDS or self.p[2] < 0.2:
+            if t - self.t0 < STANDUP_SECONDS or self.p[2] - self.gz < 0.2:
                 return                                    # still getting up
             if self.want == ACT_JUMP:
                 self._start_walk()                        # yaw and speed references
@@ -186,6 +202,7 @@ class QuadrupedController:
             stopping = not moving or self.want in (ACT_SIT, ACT_LIE, ACT_STAND, ACT_WAVE)
             if stopping and self.still >= STOP_CYCLES:
                 self.mode = M_STAND
+                self._set_posture()
                 self.t0, self.q0 = t - STANDUP_SECONDS, self.q.copy()
                 self.blend_t = t
                 self.notes.append("standing")
@@ -201,6 +218,15 @@ class QuadrupedController:
         self.t0, self.q0 = t, self.q.copy()
         self.blend_t = -1.0
 
+    def _set_posture(self) -> None:
+        """The standing pose. On a slope the legs turn from the hips, so that the feet are still
+        under the body's weight and not under its belly."""
+        ahead = self.c * self.slope[0] + self.s * self.slope[1]
+        left = -self.s * self.slope[0] + self.c * self.slope[1]
+        self.posture, self.leaning = STAND, math.hypot(ahead, left) > LEVEL
+        if self.leaning:
+            self.posture = STAND + np.array([-math.atan(left), math.atan(ahead), 0.0] * 4)
+
     def _start_walk(self) -> None:
         self.mode = M_WALK
         self.blend_t = -1.0
@@ -212,16 +238,24 @@ class QuadrupedController:
         self.iz = 0.0
         self.swing = [False] * 4
         self.lift_at = [f.copy() for f in self.foot]
+        self.lean = LEAN_SECONDS
+        self.contact = [f.copy() for f in self.foot]
+        self.gz, self.slope = self._plane()
 
     def _start_jump(self, t: float) -> None:
         self.want = ACT_NONE
         self.mode, self.part, self.part_t = M_JUMP, J_CROUCH, t
-        self.z0 = self.top = self.p[2]
+        self.lean = 0.0
+        self.z0 = self.top = self.p[2] - self.gz
         self.v_ref[:] = 0.0
         self.iv[:] = 0.0
         self.iz = 0.0
 
     def _start_pose(self, t: float) -> None:
+        if self.want != ACT_LIE and self.up < SIT_UP:     # sitting puts the weight far back
+            self.notes.append("too steep to sit here")
+            self.want = ACT_NONE
+            return
         self.mode, self.pose = M_POSE, self.want
         self.notes.append({ACT_SIT: "sitting down", ACT_LIE: "lying down", ACT_WAVE: "waving a paw"}[self.pose])
         self.want = ACT_NONE
@@ -232,7 +266,7 @@ class QuadrupedController:
     def _support(self) -> np.ndarray:
         """Feedforward: gravity and Coriolis, with the weight shared by the feet on the floor."""
         ff = self.bias.copy()
-        stance = [f[2] < STANCE_HEIGHT for f in self.foot]
+        stance = [f[2] < STANCE_HEIGHT or on for f, on in zip(self.foot, self.touch)]
         n = sum(stance)
         if n:
             f = np.array([0.0, 0.0, self.weight / n])
@@ -244,7 +278,7 @@ class QuadrupedController:
 
     def _stand(self, t: float) -> np.ndarray:
         s = smoothstep((t - self.t0) / STANDUP_SECONDS)
-        q_des = (1.0 - s) * self.q0 + s * STAND
+        q_des = (1.0 - s) * self.q0 + s * self.posture
         return KP * (q_des - self.q) - KD * self.dq + s * self._support()
 
     def _pose(self, t: float) -> np.ndarray:
@@ -257,6 +291,39 @@ class QuadrupedController:
         ff = (1.0 - s) * self._support()                  # in the pose, the PD term carries what is left
         q_des = (1.0 - s) * self.q0 + s * goal
         return KP * (q_des - self.q) - KD * self.dq + ff
+
+    # ------------------------------------------------------------------ the ground, felt with the feet
+    def _level(self) -> None:
+        """Standing: the floor is where the feet touch it."""
+        z = [f[2] - FOOT_R for f, on in zip(self.foot, self.touch) if on]
+        if z:
+            self.gz = sum(z) / len(z)
+
+    def _plane(self):
+        """The plane through the last contact of each foot: height under the body, slope in x and y."""
+        mx, my, mz = (sum(c[i] for c in self.contact) / 4 for i in range(3))
+        xx = yy = 0.02                                    # with narrow footing, rather believe in a level floor
+        xy = xz = yz = 0.0
+        for c in self.contact:
+            x, y, z = c[0] - mx, c[1] - my, c[2] - mz
+            xx, xy, yy, xz, yz = xx + x * x, xy + x * y, yy + y * y, xz + x * z, yz + y * z
+        det = xx * yy - xy * xy
+        sx = clamp((yy * xz - xy * yz) / det, -SLOPE_MAX, SLOPE_MAX)
+        sy = clamp((xx * yz - xy * xz) / det, -SLOPE_MAX, SLOPE_MAX)
+        return mz - FOOT_R + sx * (self.p[0] - mx) + sy * (self.p[1] - my), np.array([sx, sy])
+
+    def _feel(self, stance) -> None:
+        for k in range(4):
+            if stance[k] and self.touch[k]:
+                self.contact[k] = self.foot[k].copy()
+        gz, slope = self._plane()
+        a = K_GROUND * self.dt
+        self.gz += self.slope @ self.v[:2] * self.dt      # it moves over the slope it knows
+        self.gz += a * (gz - self.gz)
+        self.slope += a * (slope - self.slope)
+
+    def _floor(self, x: float, y: float) -> float:
+        return self.gz + self.slope[0] * (x - self.p[0]) + self.slope[1] * (y - self.p[1])
 
     # ------------------------------------------------------------------ walk
     def _reference(self) -> None:
@@ -281,12 +348,15 @@ class QuadrupedController:
         self.iv[0] = clamp(self.iv[0] + KI_V * (c * ex + s * ey) * dt, -2.0, 2.0)
         self.iv[1] = clamp(self.iv[1] + KI_V * (-s * ex + c * ey) * dt, -2.0, 2.0)
         R, w = self.R, self.w
+        # the body's z axis goes to the normal of the floor n: moment ~ z x n
+        n = np.array([-self.slope[0], -self.slope[1], 1.0]) / math.sqrt(1.0 + self.slope @ self.slope)
+        tilt = (R[1, 2] * n[2] - R[2, 2] * n[1], R[2, 2] * n[0] - R[0, 2] * n[2])
         b = np.array([
             self.mass * (K_V * ex + c * self.iv[0] - s * self.iv[1]),
             self.mass * (K_V * ey + s * self.iv[0] + c * self.iv[1]),
             self.mass * (self.g + az),
-            K_TILT * R[1, 2] - D_TILT * w[0],
-            -K_TILT * R[0, 2] - D_TILT * w[1],
+            K_TILT * tilt[0] - D_TILT * w[0],
+            K_TILT * tilt[1] - D_TILT * w[1],
             K_YAW * self.yaw_err - D_YAW * (w[2] - self.v_ref[2]),
         ])
         if take_off is not None:
@@ -294,8 +364,8 @@ class QuadrupedController:
             # what spins at take-off keeps spinning in the air, the legs' share included
             mujoco.mj_subtreeVel(self.m, self.d)
             spin = self.d.subtree_angmom[1]
-            b[3] = 0.4 * K_TILT * R[1, 2] - K_SPIN * spin[0]
-            b[4] = -0.4 * K_TILT * R[0, 2] - K_SPIN * spin[1]
+            b[3] = 0.4 * K_TILT * tilt[0] - K_SPIN * spin[0]
+            b[4] = 0.4 * K_TILT * tilt[1] - K_SPIN * spin[1]
         # f = B^T (B B^T + reg)^-1 b, with B the map from the feet's forces to force and moment
         com = self.d.subtree_com[1]
         A = np.diag(REG)
@@ -320,19 +390,37 @@ class QuadrupedController:
         return tau
 
     def _height(self, z: float) -> float:
-        e = z - self.p[2]
+        e = z + self.gz - self.p[2]
         self.iz = clamp(self.iz + KI_Z * e * self.dt, -3.0, 12.0)     # it learns the load it carries
-        return K_Z * e - D_Z * self.v[2] + self.iz
+        return K_Z * e - D_Z * (self.v[2] - self.slope @ self.v[:2]) + self.iz
 
     def _hold(self) -> np.ndarray:
         """All four feet down, at rest."""
         self._reference()
+        self._feel((True,) * 4)
         return self._balance((True,) * 4, self._height(HEIGHT))
+
+    def _lean(self) -> bool:
+        """Before the first step: on a slope it stands with its weight behind its feet. Two feet
+        cannot carry it there, so move the body over the middle of the four first."""
+        ex, ey = (sum(f[i] for f in self.foot) / 4 - self.p[i] for i in range(2))
+        self.lean -= self.dt
+        if self.lean <= 0.0 or math.hypot(ex, ey) < LEAN:
+            self.lean = 0.0
+            return False
+        cmd, self.cmd = self.cmd, np.zeros(3)
+        self._reference()
+        self.cmd = cmd
+        self.vd = (clamp(K_LEAN * ex, -0.3, 0.3), clamp(K_LEAN * ey, -0.3, 0.3))
+        self._feel((True,) * 4)
+        return True
 
     def _walk(self, t: float) -> np.ndarray:
         if self.want != ACT_NONE:
             self.cmd[:] = 0.0                             # stop first
             self.want_t = t
+        if self.lean > 0.0 and self._lean():
+            return self._balance((True,) * 4, self._height(HEIGHT))
         self._reference()
         before = self.phase
         self.phase = (self.phase + self.dt / PERIOD) % 1.0
@@ -340,6 +428,7 @@ class QuadrupedController:
             self.still = self.still + 1 if not np.any(self.v_ref) else 0
         leg = [(self.phase + o) % 1.0 for o in PHASE]
         stance = [p < DUTY for p in leg]
+        self._feel(stance)
         tau = self._balance(stance, self._height(HEIGHT))
 
         t_st, t_sw = PERIOD * DUTY, PERIOD * (1.0 - DUTY)
@@ -359,8 +448,11 @@ class QuadrupedController:
             g, dg = smoothstep(u), 6.0 * u * (1.0 - u) / t_sw
             x0, y0 = self.lift_at[k][0], self.lift_at[k][1]
             goal = np.array([x0 + g * (tx - x0), y0 + g * (ty - y0),
-                             FOOT_R + LIFT * math.sin(math.pi * u) - 0.005 * u])
-            speed = np.array([dg * (tx - x0), dg * (ty - y0), LIFT * math.pi / t_sw * math.cos(math.pi * u)])
+                             self._floor(x0 + g * (tx - x0), y0 + g * (ty - y0))
+                             + FOOT_R + LIFT * math.sin(math.pi * u) - 0.005 * u])
+            vx, vy = dg * (tx - x0), dg * (ty - y0)
+            speed = np.array([vx, vy, LIFT * math.pi / t_sw * math.cos(math.pi * u)
+                              + self.slope[0] * vx + self.slope[1] * vy])
             tau += self._foot_force(k, goal, speed)
         return tau
 
@@ -378,7 +470,8 @@ class QuadrupedController:
             self.cmd[:] = leap
         self._reference()
         s = t - self.part_t
-        z, vz = self.p[2], self.v[2]
+        self.gz += self.slope @ self.v[:2] * self.dt      # height is measured from the floor it knows
+        z, vz = self.p[2] - self.gz, self.v[2]
         v0 = math.sqrt(2.0 * self.g * JUMP_HEIGHT)
         if self.part == J_CROUCH:
             if s < CROUCH_SECONDS:
@@ -399,7 +492,8 @@ class QuadrupedController:
             self.top = z
         if self.part == J_FLY:
             self.top = max(self.top, z)
-            down = vz < 0.0 and min(f[2] for f in self.foot) < FOOT_R + 0.008
+            low = min(f[2] - self._floor(f[0], f[1]) for f in self.foot)
+            down = vz < 0.0 and (low < FOOT_R + 0.008 or any(self.touch))
             if not down and t - self.part_t < 1.0:
                 tau = self.bias.copy()
                 length = TUCK if vz > -0.4 * v0 else REACH
@@ -407,9 +501,12 @@ class QuadrupedController:
                     nx = self.c * HIP[k, 0] - self.s * HIP[k, 1]
                     ny = self.s * HIP[k, 0] + self.c * HIP[k, 1]
                     goal = np.array([self.p[0] + nx + 0.5 * PERIOD * DUTY * self.v[0],
-                                     self.p[1] + ny + 0.5 * PERIOD * DUTY * self.v[1], z - length])
+                                     self.p[1] + ny + 0.5 * PERIOD * DUTY * self.v[1], self.p[2] - length])
                     tau += 0.6 * self._foot_force(k, goal, self.v)
                 return tau
+            if down and low > FOOT_R + 0.008:             # on something higher than where it took off
+                self.gz += low - FOOT_R
+                z = self.p[2] - self.gz
             self.part, self.part_t = J_LAND, t
             self.iz = 0.0
             self.iv[:] = 0.0
@@ -424,6 +521,7 @@ class QuadrupedController:
         self.still = 0
         self.iz = 0.0
         self.swing = [False] * 4
+        self.contact = [np.array([f[0], f[1], self._floor(f[0], f[1]) + FOOT_R]) for f in self.foot]
         return self._walk(t)
 
 

@@ -49,12 +49,15 @@ def c_path(model: pathlib.Path) -> str:
 
 
 def run_c(prog: str, model: pathlib.Path, key: str, seconds: float, push: str | None = None,
-          trace: pathlib.Path | None = None, args: tuple = (), drive: str | None = None) -> dict:
+          trace: pathlib.Path | None = None, args: tuple = (), drive: str | None = None,
+          terrain: str | None = None) -> dict:
     env = {"LOOPBACK_MODEL": c_path(model), "LOOPBACK_KEY": key, "LOOPBACK_SECONDS": str(seconds)}
     if push:
         env["LOOPBACK_PUSH"] = push
     if drive:
         env["LOOPBACK_DRIVE"] = drive
+    if terrain:
+        env["LOOPBACK_TERRAIN"] = terrain
     if not SSH:
         if trace:
             env["LOOPBACK_TRACE"] = str(trace)
@@ -146,13 +149,26 @@ DRIVES = {
 }
 
 
-def python_drive(script, seconds: float):
+# The same on rough ground: terrain, where it starts, what to do, how long, and where the robot ends up.
+TERRAINS = {
+    "over the ramp": ("terrain_ramp", 0.6, [(1, (0.6, 0, 0)), (9, (0, 0, 0))], 11.0, 4.1, 0.0),
+    "onto the ramp and back down": ("terrain_ramp", 0.6, [(1, (0.6, 0, 0)), (4.4, (0, 0, 0)), (7, (-0.6, 0, 0)),
+                                                         (10, (0, 0, 0))], 12.0, -0.2, 0.0),
+    "stop, sit and jump on top": ("terrain_ramp", 0.6, [(1, (0.6, 0, 0)), (5.6, (0, 0, 0)), (7, "sit"), (9, "jump")],
+                                  14.0, 2.2, 0.25),
+    "over the bumps, fast": ("terrain_bumps", 0.6, [(1, (1.2, 0, 0)), (5.5, (0, 0, 0))], 7.5, 4.2, 0.0),
+}
+
+
+def python_drive(script, seconds: float, terrain=None):
     """The same on the Python reference: the trajectory of qpos."""
     m = mujoco.MjModel.from_xml_path(str(QUAD))
     d = mujoco.MjData(m)
     mujoco.mj_resetDataKeyframe(m, d, m.key("stand").id)
+    if terrain:
+        d.mocap_pos[m.body(terrain[0]).mocapid[0]] = (terrain[1], 0.0, 0.0)
     mujoco.mj_forward(m, d)
-    ctl = qr.QuadrupedController(m)
+    ctl, touch = qr.QuadrupedController(m), int(m.sensor("FL_touch").adr[0])
     todo, speed, rows = list(script), (0.0, 0.0, 0.0), [(d.time, *d.qpos)]
     for _ in range(int(round(seconds / m.opt.timestep))):
         action = 0
@@ -162,19 +178,22 @@ def python_drive(script, seconds: float):
                 action = qr.ACTIONS[what]
             else:
                 speed = what
-        d.ctrl[:] = ctl(d.time, d.qpos, d.qvel, speed, action)
+        d.ctrl[:] = ctl(d.time, d.qpos, d.qvel, speed, action, d.sensordata[touch:touch + 4])
         mujoco.mj_step(m, d)
         rows.append((d.time, *d.qpos))
     return np.array(rows)
+
+
+def drive_text(script) -> str:
+    return ";".join(f"{t} {w}" if isinstance(w, str) else f"{t} {w[0]} {w[1]} {w[2]}" for t, w in script)
 
 
 @pytest.mark.parametrize("name", DRIVES)
 def test_quadruped_drives_like_the_reference(name, tmp_path):
     """Walking, jumping and the poses: the C controller does what the Python reference does."""
     script, seconds = DRIVES[name]
-    text = ";".join(f"{t} {w}" if isinstance(w, str) else f"{t} {w[0]} {w[1]} {w[2]}" for t, w in script)
     trace = tmp_path / "drive.csv"
-    run_c("loopback_quadruped", QUAD, "stand", seconds, trace=trace, args=("-m", c_path(QUAD)), drive=text)
+    run_c("loopback_quadruped", QUAD, "stand", seconds, trace=trace, args=("-m", c_path(QUAD)), drive=drive_text(script))
     c, py = np.loadtxt(trace, delimiter=","), python_drive(script, seconds)
     assert standing(c[-1, 1:]), c[-1, 1:8]
     x, y, z = c[-1, 1:4]
@@ -189,6 +208,24 @@ def test_quadruped_drives_like_the_reference(name, tmp_path):
     # Feet landing on a floor amplify rounding differences, so this is wider than for standing.
     assert c.shape == py.shape
     assert np.max(np.abs(c[:, 1:4] - py[:, 1:4])) < 0.02
+
+
+@pytest.mark.parametrize("name", TERRAINS)
+def test_quadruped_walks_on_rough_ground(name, tmp_path):
+    """The controller is not told about the ramp or the bumps: it feels the floor with its feet."""
+    body, at, script, seconds, x, ground = TERRAINS[name]
+    trace = tmp_path / "terrain.csv"
+    run_c("loopback_quadruped", QUAD, "stand", seconds, trace=trace, args=("-m", c_path(QUAD)),
+          drive=drive_text(script), terrain=f"{body} {at} 0")
+    c, py = np.loadtxt(trace, delimiter=","), python_drive(script, seconds, (body, at))
+    assert standing(c[-1, 1:]), c[-1, 1:8]
+    assert abs(c[-1, 1] - x) < 0.5 and abs(c[-1, 2]) < 0.4, c[-1, 1:4]
+    assert abs(c[-1, 3] - ground - 0.31) < 0.04, c[-1, 1:4]
+    if "ramp" in body:
+        assert c[:, 3].max() > 0.45, "it never climbed the ramp"
+    # Over edges the two drift apart faster than on a flat floor, but they end up in the same place.
+    assert c.shape == py.shape
+    assert np.max(np.abs(c[:, 1:4] - py[:, 1:4])) < 0.15
 
 
 # ------------------------------------------------------------------ cart-pole

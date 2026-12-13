@@ -97,7 +97,7 @@ to copy a snapshot, it runs at the physics thread's priority until it lets go.
 | `events` | r | The event log (also in `slog2info`) |
 | `bodies` | r | Body names, for `push/` |
 | `env` | r | The stress test: load, wind, floor, air and motor temperatures |
-| `cmd` | w | `reset [key]`, `pause`, `resume`, `safe on/off`, `stats reset`, `fault kill/hang/nan/crash/escape/clear`; driving: `walk <vx> [vy] [turn] [seconds]`, `stop`, `jump`, `sit`, `lie`, `stand`, `wave`; the stress test's `load`, `wind`, `floor`, `heat`, `motor`, `storm`, `env clear` |
+| `cmd` | w | `reset [key]`, `pause`, `resume`, `safe on/off`, `stats reset`, `fault kill/hang/nan/crash/escape/clear`; driving: `walk <vx> [vy] [turn] [seconds]`, `stop`, `jump`, `sit`, `lie`, `stand`, `wave`; the stress test's `load`, `wind`, `floor`, `terrain`, `heat`, `motor`, `storm`, `env clear` |
 | `push/<body>` | w | `fx fy fz [ms]`: a force on that body, 100 ms by default |
 | `ctl` | rw | The controller connection: open read/write, then `MsgSend()` |
 
@@ -136,6 +136,11 @@ the quadruped's keeps using its own, unloaded model of the robot.
   log profile), and is relative to the moving body. The legs' drag is left out.
 - **Floor.** MuJoCo uses the larger friction of two touching geoms, so `wet` (0.5) and `ice` (0.1)
   cap the sliding friction of all of them. No water is simulated.
+- **Terrain.** `terrain ramp` and `terrain bumps` move a body named `terrain_<name>` 0.6 m in front
+  of the robot, facing the way it faces. `terrain flat` puts it away again. The bodies are part of
+  the model (`mocap="true"`, so they are fixed in the world but can be placed while it runs) and
+  wait below the floor. "Down" is then measured from the ground under the robot
+  (`mju_rayGeom()`), so a collapse on top of the ramp counts.
 - **Heat.** Each torque motor has a first-order temperature: heating with torque squared, cooling
   towards the air with a 60 s time constant. A third of full torque for ever settles 65 K above the
   air. The torque limit falls from 100% at 90 °C to zero at 130 °C. These constants are
@@ -173,8 +178,15 @@ the same in Python: [`host/mjrt_ref/quadruped.py`](../host/mjrt_ref/quadruped.py
   another 0.25 m. Up to take-off it holds the angular momentum of the whole robot (`mj_subtreeVel`)
   at zero, the legs' share included: what spins at take-off keeps spinning in the air. Then it
   tucks its legs, stretches them out again, absorbs the landing and walks on.
-- **Limits.** It looks only at the robot's own state. It assumes a grippy floor, so it slips on
-  ice, and a robot that has fallen over says so and needs a `reset`.
+- **Rough ground.** It feels its way. While a foot's contact sensor reads more than 5 N, the
+  controller notes where that foot is. A plane through the last contact of each foot (least
+  squares, low-pass filtered) gives the height and slope of the ground, and everything else is
+  measured from that plane: the body's height and tilt, the arc of a swinging foot, the jump. To
+  stand on a slope it turns its legs from the hips, so the feet stay under its weight, and it leans
+  over the middle of its feet before the first step.
+- **Limits.** It looks only at the robot's own state and foot contacts, so it can't see an edge
+  coming. It assumes a grippy floor: it slips on ice, and on a wet ramp at speed. It won't sit on a
+  slope steeper than about 10 degrees. A robot that has fallen over says so and needs a `reset`.
 
 ## The controllers
 

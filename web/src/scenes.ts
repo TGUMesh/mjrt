@@ -53,8 +53,8 @@ export const SCENES: Record<string, SceneMeta> = {
       title: 'Torso height',
       unit: 'cm',
       min: 0,
-      max: 50,
-      ticks: [0, 10, 20, 30, 40, 50],
+      max: 80,                      // on top of the ramp it stands at 56 cm, and it can jump there
+      ticks: [0, 20, 40, 60, 80],
       value: (s, m) => bodyZ('torso')(s, m) * 100,
       format: (v) => `${v.toFixed(1)} cm`,
     },
@@ -103,6 +103,9 @@ export const SCENES: Record<string, SceneMeta> = {
     camera: { position: [0.25, -3.9, 1.0], target: [0.15, 0, 0.4] },
   },
 };
+
+/** Bodies that mjrt's "terrain" command puts in front of the robot (mjrt/env.c). */
+export const TERRAIN = 'terrain_';
 
 /** The Playground's model can be anything: for a robot that moves freely, the camera goes
  *  along with it, and the chart shows how far it leans. */

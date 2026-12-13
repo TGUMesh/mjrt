@@ -29,6 +29,9 @@
     <default class="foot">
       <geom type="sphere" size="0.022" friction="1.2 0.01 0.001" material="rubber"/>
     </default>
+    <default class="terrain">
+      <geom contype="1" conaffinity="1" mass="0" material="terrain"/>
+    </default>
     <default class="deco">
       <geom contype="0" conaffinity="0" mass="0"/>
     </default>
@@ -43,6 +46,7 @@
     <material name="limb" rgba="0.72 0.75 0.80 1"/>
     <material name="joint" rgba="0.10 0.11 0.13 1"/>
     <material name="rubber" rgba="0.06 0.06 0.07 1"/>
+    <material name="terrain" rgba="0.19 0.22 0.28 1"/>
     <material name="lens" rgba="0.25 0.85 1.0 1"/>
   </asset>
 
@@ -117,6 +121,40 @@
           </body>
         </body>
       </body>
+    </body>
+
+    <!-- Terrain for "terrain ramp" and "terrain bumps" (mjrt/env.c). Mocap bodies: fixed in the
+         world, but mjrt can put them in front of the robot. Until then they wait far below the floor. -->
+    <body name="terrain_ramp" mocap="true" pos="0 0 -20">
+      <!-- up 25 cm over 1.2 m (12 degrees), 0.9 m flat, and down again -->
+      <geom name="ramp_up"   class="terrain" type="box" size="0.6129 0.8 0.15" pos="0.63059 0 -0.02184" euler="0 -0.20539 0"/>
+      <geom name="ramp_top"  class="terrain" type="box" size="0.45 0.8 0.125" pos="1.65 0 0.125"/>
+      <geom name="ramp_down" class="terrain" type="box" size="0.6129 0.8 0.15" pos="2.66941 0 -0.02184" euler="0 0.20539 0"/>
+    </body>
+    <body name="terrain_bumps" mocap="true" pos="0 0 -20">
+      <geom name="bump1" class="terrain" type="cylinder" size="0.12 0.75" pos="0.15 0 -0.100" euler="1.5708 0 0"/>
+      <geom name="bump2" class="terrain" type="cylinder" size="0.12 0.75" pos="0.55 0 -0.090" euler="1.5708 0 0"/>
+      <geom name="bump3" class="terrain" type="cylinder" size="0.12 0.75" pos="0.95 0 -0.080" euler="1.5708 0 0"/>
+      <geom name="slab11" class="terrain" type="box" size="0.14 0.145 0.05" pos="1.45 -0.45 -0.035"/>
+      <geom name="slab12" class="terrain" type="box" size="0.14 0.145 0.05" pos="1.45 -0.15 -0.015"/>
+      <geom name="slab13" class="terrain" type="box" size="0.14 0.145 0.05" pos="1.45 0.15 -0.030"/>
+      <geom name="slab14" class="terrain" type="box" size="0.14 0.145 0.05" pos="1.45 0.45 -0.020"/>
+      <geom name="slab21" class="terrain" type="box" size="0.14 0.145 0.05" pos="1.75 -0.45 -0.020"/>
+      <geom name="slab22" class="terrain" type="box" size="0.14 0.145 0.05" pos="1.75 -0.15 -0.040"/>
+      <geom name="slab23" class="terrain" type="box" size="0.14 0.145 0.05" pos="1.75 0.15 -0.015"/>
+      <geom name="slab24" class="terrain" type="box" size="0.14 0.145 0.05" pos="1.75 0.45 -0.030"/>
+      <geom name="slab31" class="terrain" type="box" size="0.14 0.145 0.05" pos="2.05 -0.45 -0.030"/>
+      <geom name="slab32" class="terrain" type="box" size="0.14 0.145 0.05" pos="2.05 -0.15 -0.020"/>
+      <geom name="slab33" class="terrain" type="box" size="0.14 0.145 0.05" pos="2.05 0.15 -0.035"/>
+      <geom name="slab34" class="terrain" type="box" size="0.14 0.145 0.05" pos="2.05 0.45 -0.015"/>
+      <geom name="slab41" class="terrain" type="box" size="0.14 0.145 0.05" pos="2.35 -0.45 -0.015"/>
+      <geom name="slab42" class="terrain" type="box" size="0.14 0.145 0.05" pos="2.35 -0.15 -0.030"/>
+      <geom name="slab43" class="terrain" type="box" size="0.14 0.145 0.05" pos="2.35 0.15 -0.020"/>
+      <geom name="slab44" class="terrain" type="box" size="0.14 0.145 0.05" pos="2.35 0.45 -0.040"/>
+      <geom name="slab51" class="terrain" type="box" size="0.14 0.145 0.05" pos="2.65 -0.45 -0.040"/>
+      <geom name="slab52" class="terrain" type="box" size="0.14 0.145 0.05" pos="2.65 -0.15 -0.020"/>
+      <geom name="slab53" class="terrain" type="box" size="0.14 0.145 0.05" pos="2.65 0.15 -0.030"/>
+      <geom name="slab54" class="terrain" type="box" size="0.14 0.145 0.05" pos="2.65 0.45 -0.020"/>
     </body>
   </worldbody>
 

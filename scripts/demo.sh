@@ -77,6 +77,12 @@ cmd $Q stop;                            sleep 2
 cmd $Q sit;                             sleep 2
 cmd $Q wave;                            sleep 5
 cmd $Q stand;                           sleep 3
+cmd $Q reset;                           sleep 4
+cmd $Q "terrain ramp"; cmd $Q "walk 0.8"; sleep 3  # 25 cm up: it feels the slope with its feet
+echo "    -> torso is now at $(curl -fsS "$BASE/api/s/$Q/bodies" | awk '$2 == "torso" { print "x " $3 " m, z " $5 " m" }')"
+sleep 4                                            # and down again
+cmd $Q "env clear"; cmd $Q reset;       sleep 4
+cmd $Q "terrain bumps"; cmd $Q "walk 1.2"; sleep 5 # across the bumps at full speed
 
 echo "== quadruped: stress test (real pauses, also with --fast)"
 cmd $Q "env clear"; cmd $Q reset;       sleep 4

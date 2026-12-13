@@ -1,11 +1,12 @@
 /*
- * mjrt stress test: weight on the robot, wind, a wet or icy floor, motor heat.
+ * mjrt stress test: weight on the robot, wind, a wet or icy floor, rough ground, motor heat.
  * Copyright 2026 The mjrt authors. Licensed under the Apache License, Version 2.0.
  *
  *   echo "load 10"         > /dev/mujoco/quadruped/cmd     10 kg of steel plates on its back
  *   echo "load ramp 0.5"   > /dev/mujoco/quadruped/cmd     add 0.5 kg/s until it goes down
  *   echo "wind 15 90 0.5"  > /dev/mujoco/quadruped/cmd     15 m/s towards +y, gusting
  *   echo "floor ice"       > /dev/mujoco/quadruped/cmd     dry, wet or ice
+ *   echo "terrain ramp"    > /dev/mujoco/quadruped/cmd     a ramp in front of it; or bumps, or flat
  *   echo "heat 45"         > /dev/mujoco/quadruped/cmd     ambient temperature in C
  *   echo "motor FL_knee 0.3" > /dev/mujoco/quadruped/cmd   that motor gives 30% of its torque
  *   echo "storm"           > /dev/mujoco/quadruped/cmd     a gale and a wet floor
@@ -17,7 +18,8 @@
  *
  * How far the models go: the load is real mass and inertia on the payload body. Wind is
  * drag (F = 1/2 rho Cd A v^2) on that body and its load; the legs' drag is left out. A wet
- * or icy floor is only a lower friction coefficient. Motor heat is a first-order
+ * or icy floor is only a lower friction coefficient. Terrain is geometry in the model: bodies
+ * named terrain_<name>, parked below the floor until they are wanted. Motor heat is a first-order
  * temperature model with a torque limit that falls when the motor is hot; its constants
  * are illustrative, not a datasheet's. host/mjrt_ref/env.py is the same in Python.
  *
@@ -51,6 +53,8 @@
 #define T_CUT         130.0             /* none above */
 #define UP_SECONDS    0.5               /* standing this long counts as up */
 #define DOWN_SECONDS  0.3               /* not standing this long counts as down */
+#define TERRAIN       "terrain_"        /* bodies with this prefix, and mocap="true" */
+#define TERRAIN_AHEAD 0.6               /* m in front of the robot's middle */
 #define HELD_SECONDS  1.0               /* "held": the load this long before going down */
 
 static const char  *floor_names[] = {"dry", "wet", "ice"};
@@ -201,6 +205,76 @@ static void set_floor(int kind)
     }
 }
 
+/* Put a terrain body somewhere. Its xpos is set too, so that it shows while the simulation
+ * is paused; mj_step() works it out again. */
+static void move_terrain(int b, const double *pos, double yaw)
+{
+    double quat[4] = {cos(yaw / 2), 0.0, 0.0, sin(yaw / 2)};
+    int k = g.m->body_mocapid[b];
+    memcpy(g.d->mocap_pos + 3 * k, pos, 3 * sizeof(double));
+    memcpy(g.d->mocap_quat + 4 * k, quat, sizeof quat);
+    memcpy(g.d->xpos + 3 * b, pos, 3 * sizeof(double));
+    memcpy(g.d->xquat + 4 * b, quat, sizeof quat);
+}
+
+/* Body b (0: none) comes in front of the robot, whichever way it faces; the old one leaves. */
+static void set_terrain(int b)
+{
+    mjrt_env_t *e = &g.env;
+    if (e->terrain) {
+        move_terrain(e->terrain, g.m->body_pos + 3 * e->terrain, 0.0);
+    }
+    e->terrain = b;
+    if (b) {
+        const double *p = g.d->xpos + 3 * e->wind_body, *r = g.d->xmat + 9 * e->wind_body;
+        double yaw = atan2(r[3], r[0]);
+        double pos[3] = {p[0] + TERRAIN_AHEAD * cos(yaw), p[1] + TERRAIN_AHEAD * sin(yaw), 0.0};
+        move_terrain(b, pos, yaw);
+    }
+}
+
+/* A terrain's body id, 0 for "flat", -1 if the model has no such terrain. */
+static int find_terrain(const char *name)
+{
+    if (!strcasecmp(name, "flat")) {
+        return 0;
+    }
+    for (int b = 1; b < g.nbody; b++) {
+        const char *n = mj_id2name(g.m, mjOBJ_BODY, b);
+        if (g.m->body_mocapid[b] >= 0 && n && !strncmp(n, TERRAIN, strlen(TERRAIN)) &&
+            !strcasecmp(n + strlen(TERRAIN), name)) {
+            return b;
+        }
+    }
+    return -1;
+}
+
+/* How high the terrain is under body b: the mean of four points, at its corners. */
+static double ground_under(const mjData *d, int b)
+{
+    static const double down[3] = {0.0, 0.0, -1.0};
+    const mjModel *m = g.m;
+    const double *p = d->xpos + 3 * b, *r = d->xmat + 9 * b;
+    double sum = 0.0;
+    if (!g.env.terrain) {
+        return 0.0;
+    }
+    for (int c = 0; c < 4; c++) {
+        double x = c & 1 ? half[0] : -half[0], y = c & 2 ? half[1] : -half[1], top = 0.0;
+        double from[3] = {p[0] + r[0] * x + r[1] * y, p[1] + r[3] * x + r[4] * y, 10.0};
+        for (int k = 0; k < m->body_geomnum[g.env.terrain]; k++) {
+            int i = m->body_geomadr[g.env.terrain] + k;
+            double dist = mju_rayGeom(d->geom_xpos + 3 * i, d->geom_xmat + 9 * i, m->geom_size + 3 * i,
+                                      from, down, m->geom_type[i], NULL);
+            if (dist >= 0.0) {
+                top = fmax(top, from[2] - dist);
+            }
+        }
+        sum += top;
+    }
+    return sum / 4.0;
+}
+
 /* ---------------------------------------------------------------- commands */
 
 static int number(const char *s, double lo, double hi, double *out)
@@ -260,6 +334,12 @@ int env_command(const char *verb, char *const *arg, int narg)
             }
         }
         return EINVAL;
+    } else if (!strcasecmp(verb, "terrain")) {
+        int body = narg == 1 ? find_terrain(arg[0]) : -1;
+        if (body < 0) {
+            return EINVAL;
+        }
+        set_terrain(body);
     } else if (!strcasecmp(verb, "heat")) {
         if (narg != 1 || number(arg[0], -40.0, 80.0, &a) != 0) {
             return EINVAL;
@@ -282,6 +362,7 @@ int env_command(const char *verb, char *const *arg, int narg)
             set_load(0.0);
         }
         set_floor(0);
+        set_terrain(0);
     } else {
         return EINVAL;
     }
@@ -374,7 +455,7 @@ void env_after_step(const mjData *d, double dt)
         return;
     }
     env_time += dt;
-    if (d->xmat[9 * b + 8] > 0.9 && d->xpos[3 * b + 2] > g.cfg.payload_min_z) {
+    if (d->xmat[9 * b + 8] > 0.9 && d->xpos[3 * b + 2] - ground_under(d, b) > g.cfg.payload_min_z) {
         up_for += dt;
         down_for = 0.0;
         if (!e->up && up_for >= UP_SECONDS) {
@@ -427,17 +508,24 @@ void env_after_step(const mjData *d, double dt)
     }
 }
 
-/* After a simulation reset: the conditions stay, the robot starts afresh and cool. */
+/* After a simulation reset: the conditions stay, the robot starts afresh and cool, with
+ * the terrain in front of it again. */
 void env_on_reset(void)
 {
     mjrt_env_t *e = &g.env;
     e->up = e->down = 0;
     e->ramp = 0.0;
+    set_terrain(e->terrain);
     up_for = down_for = 0.0;
     for (int i = 0; i < g.nu; i++) {
         e->temp[i] = e->ambient;
         e->hot[i] = 0;
     }
+}
+
+const char *env_terrain_name(int body)
+{
+    return body ? mj_id2name(g.m, mjOBJ_BODY, body) + strlen(TERRAIN) : "flat";
 }
 
 const char *env_floor_name(int kind)

@@ -51,6 +51,7 @@ typedef struct {
     double load, ramp;            /* kg, kg/s */
     double wind, wind_deg, gust, gust_x, wind_now;
     int    floor;                 /* 0 dry, 1 wet, 2 ice */
+    int    terrain;               /* the terrain_<name> body in front of the robot, 0: flat */
     double ambient;               /* C */
     double temp[MJRT_MAX_U];      /* motor temperatures, C */
     double scale[MJRT_MAX_U];     /* share of its torque a motor still gives */
@@ -132,6 +133,7 @@ void env_apply_wind(mjData *d, double dt);
 void env_after_step(const mjData *d, double dt);
 void env_on_reset(void);
 const char *env_floor_name(int kind);
+const char *env_terrain_name(int body);
 
 /* drive.c: walk, jump, sit. All with g.lock held */
 #define DRIVE_UNKNOWN (-1)

@@ -16,13 +16,16 @@
  *   walk   a trot: diagonal leg pairs take turns. The feet on the floor produce the force and
  *          the moment that keep the body level, at height and at the commanded speed (least
  *          squares over the feet, then J^T f). The feet in the air swing to where the next
- *          step has to land.
+ *          step has to land. The controller has no map: it learns how high and how steep the
+ *          floor is from where its feet touch it (the four contact sensors), steps on that
+ *          plane, and keeps the body parallel to it.
  *   jump   crouch, push off, tuck the legs, stretch them out again, land, and walk on.
  *   pose   sit, lie, or wave a front paw: PD to a fixed posture plus the stand feedforward.
  *   blend  a short crossfade from the last step of a walk back to stand.
  *
  * The commands come with the state (rep.drive, rep.action; mjrt/drive.c). Nothing here looks
- * at more than the robot's own state: not the load on its back, the wind or the floor.
+ * at more than the robot's own state and foot contacts: not the load on its back, the wind,
+ * or a ramp ahead.
  * Mirrors host/mjrt_ref/quadruped.py.
  */
 #include <errno.h>
@@ -42,7 +45,8 @@ static const double KP[3] = {60.0, 70.0, 80.0};
 static const double KD[3] = {2.0, 2.0, 2.5};
 static const char *FEET[4] = {"FL_foot", "FR_foot", "RL_foot", "RR_foot"};
 #define STANDUP_SECONDS 1.5
-#define STANCE_HEIGHT   0.04
+#define STANCE_HEIGHT   0.04    /* a foot lower than this counts as on the floor (m), */
+#define TOUCH           5.0     /* and so does one whose contact sensor reads this much (N) */
 
 /* postures: front left, front right, rear left, rear right; abduction, hip pitch, knee */
 static const double SIT[NJ] = {0, 0.45, -1.2, 0, 0.45, -1.2, 0, 1.75, -2.6, 0, 1.75, -2.6};
@@ -50,6 +54,7 @@ static const double LIE[NJ] = {0, 1.3, -2.65, 0, 1.3, -2.65, 0, 1.3, -2.65, 0, 1
 static const double WAVE[NJ] = {-0.12, 0.45, -1.2, 0, -0.75, -1.3, 0, 1.75, -2.6, 0, 1.75, -2.6};
 #define POSE_SECONDS 1.2
 #define WAVE_SECONDS 4.0
+#define SIT_UP       0.985      /* standing on a slope of more than 10 degrees, it does not sit down */
 
 /* walking */
 static const double HIP[4][2] = {{0.19, 0.135}, {0.19, -0.135}, {-0.19, 0.135}, {-0.19, -0.135}};  /* a foot's place */
@@ -77,6 +82,12 @@ static const double VMAX[3] = {MJRT_DRIVE_VX, MJRT_DRIVE_VY, MJRT_DRIVE_TURN};
 #define MU     0.7              /* friction the feet rely on */
 #define F_MAX  250.0            /* most force per foot (N) */
 static const double REG[6] = {0.02, 0.02, 0.002, 0.0005, 0.0005, 0.0005};   /* least squares: force, moment */
+#define SLOPE_MAX     0.45      /* the steepest floor it believes in, */
+#define K_GROUND      12.0      /* and how fast it learns it (1/s) */
+#define LEVEL         0.06      /* a floor less steep than this counts as level when it stands */
+#define LEAN          0.025     /* weight this far from the middle of the feet (m): lean first */
+#define K_LEAN        5.0
+#define LEAN_SECONDS  0.8
 #define STOP_CYCLES   2         /* steps in place before standing still */
 #define BLEND_SECONDS 0.3
 
@@ -99,7 +110,7 @@ enum { J_CROUCH, J_PUSH, J_FLY, J_LAND };
 /* the controller's own internal model of the robot */
 static mjModel *m;
 static mjData  *d;
-static int      nv, foot_site[4];
+static int      nv, foot_site[4], touch_adr;
 static double   mass, gravity, *jacp;
 
 static mjrt_client_t c;
@@ -108,13 +119,18 @@ static mjrt_client_t c;
 static double now, dt;
 static const double *q, *dq, *pos, *vel, *rot;      /* joints, body position and velocity, rotation matrix */
 static double foot[4][3], omega[3], yaw, cy, sy, up;
+static int    touch[4];
 static double cmd[3], vd[2], yaw_err;
 
 /* what the controller remembers */
 static int      mode, part, pose, still, swing[4], told_fallen;
 static uint32_t want;                               /* enum mjrt_action that has not started yet */
 static double   want_t, t0, q0[NJ], blend_t, part_t;
-static double   phase, v_ref[3], yaw_ref, iv[2], iz, lift_at[4][3], z0, top;
+static double   phase, v_ref[3], yaw_ref, iv[2], iz, lift_at[4][3], z0, top, lean;
+static double   contact[4][3], gz, slope[2];        /* the floor: height under the body, slope in x and y */
+static double   posture[NJ];                        /* the standing pose, */
+static int      leaning;                            /* changed for a slope */
+static int      fresh;                              /* restarted: nothing known about the floor */
 
 static double clamp(double v, double lo, double hi)
 {
@@ -140,6 +156,81 @@ static void add_foot(double *tau, int k, const double *f, double sign)
     }
 }
 
+/* ------------------------------------------------------------------ the ground, felt with the feet */
+
+/* Standing: the floor is where the feet touch it. */
+static void level(void)
+{
+    double z = 0.0;
+    int n = 0;
+    for (int k = 0; k < 4; k++) {
+        if (touch[k]) {
+            z += foot[k][2] - FOOT_R;
+            n++;
+        }
+    }
+    if (n) {
+        gz = z / n;
+    }
+}
+
+/* The plane through the last contact of each foot: height under the body, slope in x and y. */
+static double plane(double *s)
+{
+    double mid[3] = {0.0, 0.0, 0.0};
+    double xx = 0.02, yy = 0.02, xy = 0.0, xz = 0.0, yz = 0.0;  /* narrow footing: rather a level floor */
+    for (int k = 0; k < 4; k++) {
+        for (int i = 0; i < 3; i++) {
+            mid[i] += contact[k][i] / 4.0;
+        }
+    }
+    for (int k = 0; k < 4; k++) {
+        double x = contact[k][0] - mid[0], y = contact[k][1] - mid[1], z = contact[k][2] - mid[2];
+        xx += x * x;
+        xy += x * y;
+        yy += y * y;
+        xz += x * z;
+        yz += y * z;
+    }
+    double det = xx * yy - xy * xy;
+    s[0] = clamp((yy * xz - xy * yz) / det, -SLOPE_MAX, SLOPE_MAX);
+    s[1] = clamp((xx * yz - xy * xz) / det, -SLOPE_MAX, SLOPE_MAX);
+    return mid[2] - FOOT_R + s[0] * (pos[0] - mid[0]) + s[1] * (pos[1] - mid[1]);
+}
+
+static void feel(const int *stance)
+{
+    double s[2], a = K_GROUND * dt;
+    for (int k = 0; k < 4; k++) {
+        if (stance[k] && touch[k]) {
+            memcpy(contact[k], foot[k], sizeof contact[k]);
+        }
+    }
+    double h = plane(s);
+    gz += (slope[0] * vel[0] + slope[1] * vel[1]) * dt;         /* it moves over the slope it knows */
+    gz += a * (h - gz);
+    slope[0] += a * (s[0] - slope[0]);
+    slope[1] += a * (s[1] - slope[1]);
+}
+
+static double ground(double x, double y)
+{
+    return gz + slope[0] * (x - pos[0]) + slope[1] * (y - pos[1]);
+}
+
+/* The standing pose. On a slope the legs turn from the hips, so that the feet are still under
+ * the body's weight and not under its belly. */
+static void set_posture(void)
+{
+    double ahead = cy * slope[0] + sy * slope[1], left = -sy * slope[0] + cy * slope[1];
+    memcpy(posture, STAND, sizeof posture);
+    leaning = hypot(ahead, left) > LEVEL;
+    for (int k = 0; leaning && k < 4; k++) {
+        posture[3 * k] -= atan(left);
+        posture[3 * k + 1] += atan(ahead);
+    }
+}
+
 /* ------------------------------------------------------------------ what to do */
 
 static void to_stand(void)
@@ -153,6 +244,10 @@ static void to_stand(void)
 static void restart(void)
 {
     to_stand();
+    gz = slope[0] = slope[1] = 0.0;
+    leaning = 0;
+    fresh = 1;
+    memcpy(posture, STAND, sizeof posture);
     want = MJRT_ACT_NONE;
     told_fallen = 0;
 }
@@ -167,6 +262,9 @@ static void start_walk(void)
     yaw_ref = yaw;
     iv[0] = iv[1] = iz = 0.0;
     memset(swing, 0, sizeof swing);
+    lean = LEAN_SECONDS;
+    memcpy(contact, foot, sizeof contact);
+    gz = plane(slope);
 }
 
 static void start_jump(void)
@@ -175,13 +273,19 @@ static void start_jump(void)
     mode = M_JUMP;
     part = J_CROUCH;
     part_t = now;
-    z0 = top = pos[2];
+    z0 = top = pos[2] - gz;
+    lean = 0.0;
     memset(v_ref, 0, sizeof v_ref);
     iv[0] = iv[1] = iz = 0.0;
 }
 
 static void start_pose(void)
 {
+    if (want != MJRT_ACT_LIE && up < SIT_UP) {      /* sitting puts the weight far back */
+        ctl_note(&c, "too steep to sit here");
+        want = MJRT_ACT_NONE;
+        return;
+    }
     mode = M_POSE;
     pose = (int)want;
     ctl_note(&c, "%s", want == MJRT_ACT_SIT ? "sitting down" : want == MJRT_ACT_LIE ? "lying down" : "waving a paw");
@@ -210,7 +314,7 @@ static void decide(const double *drive, uint32_t action)
         want = MJRT_ACT_NONE;
     }
 
-    if (mode != M_STAND && (up < 0.5 || (mode == M_WALK && pos[2] < 0.15))) {
+    if (mode != M_STAND && (up < 0.5 || (mode == M_WALK && pos[2] - gz < 0.15))) {
         to_stand();                                 /* it fell: back to the stand ramp */
         want = MJRT_ACT_NONE;
     }
@@ -225,7 +329,7 @@ static void decide(const double *drive, uint32_t action)
             return;
         }
         told_fallen = 0;
-        if (now - t0 < STANDUP_SECONDS || pos[2] < 0.2) {
+        if (now - t0 < STANDUP_SECONDS || pos[2] - gz < 0.2) {
             return;                                 /* still getting up */
         }
         if (want == MJRT_ACT_JUMP) {
@@ -250,6 +354,7 @@ static void decide(const double *drive, uint32_t action)
         }
         if ((!moving || wants_pose() || want == MJRT_ACT_STAND) && still >= STOP_CYCLES) {
             to_stand();
+            set_posture();
             t0 = now - STANDUP_SECONDS;             /* it is standing already */
             blend_t = now;
             ctl_note(&c, "standing");
@@ -274,7 +379,7 @@ static void support(double *ff)
         ff[j] = d->qfrc_bias[6 + j];
     }
     for (int k = 0; k < 4; k++) {
-        stance[k] = foot[k][2] < STANCE_HEIGHT;
+        stance[k] = foot[k][2] < STANCE_HEIGHT || touch[k];
         n += stance[k];
     }
     for (int k = 0; n && k < 4; k++) {
@@ -290,7 +395,7 @@ static void stand(double *tau)
     double ff[NJ], s = smoothstep((now - t0) / STANDUP_SECONDS);
     support(ff);
     for (int j = 0; j < NJ; j++) {
-        double q_des = (1.0 - s) * q0[j] + s * STAND[j];
+        double q_des = (1.0 - s) * q0[j] + s * posture[j];
         tau[j] = KP[j % 3] * (q_des - q[j]) - KD[j % 3] * dq[j] + s * ff[j];
     }
 }
@@ -337,14 +442,18 @@ static void reference(void)
 static void balance(double *tau, const int *stance, double az, const double *take_off)
 {
     double ex = vd[0] - vel[0], ey = vd[1] - vel[1];
+    /* the body's z axis goes to the normal of the floor n: moment ~ z x n */
+    double len = sqrt(1.0 + slope[0] * slope[0] + slope[1] * slope[1]);
+    double n[3] = {-slope[0] / len, -slope[1] / len, 1.0 / len};
+    double tilt[2] = {rot[5] * n[2] - rot[8] * n[1], rot[8] * n[0] - rot[2] * n[2]};
     iv[0] = clamp(iv[0] + KI_V * (cy * ex + sy * ey) * dt, -2.0, 2.0);
     iv[1] = clamp(iv[1] + KI_V * (-sy * ex + cy * ey) * dt, -2.0, 2.0);
     double b[6] = {
         mass * (K_V * ex + cy * iv[0] - sy * iv[1]),
         mass * (K_V * ey + sy * iv[0] + cy * iv[1]),
         mass * (gravity + az),
-        K_TILT * rot[5] - D_TILT * omega[0],
-        -K_TILT * rot[2] - D_TILT * omega[1],
+        K_TILT * tilt[0] - D_TILT * omega[0],
+        K_TILT * tilt[1] - D_TILT * omega[1],
         K_YAW * yaw_err - D_YAW * (omega[2] - v_ref[2]),
     };
     if (take_off) {
@@ -353,8 +462,8 @@ static void balance(double *tau, const int *stance, double az, const double *tak
         const double *spin = d->subtree_angmom + 3;
         b[0] = mass * take_off[0];
         b[1] = mass * take_off[1];
-        b[3] = 0.4 * K_TILT * rot[5] - K_SPIN * spin[0];
-        b[4] = -0.4 * K_TILT * rot[2] - K_SPIN * spin[1];
+        b[3] = 0.4 * K_TILT * tilt[0] - K_SPIN * spin[0];
+        b[4] = 0.4 * K_TILT * tilt[1] - K_SPIN * spin[1];
     }
 
     /* f = B^T (B B^T + reg)^-1 b, with B the map from the feet's forces to force and moment */
@@ -406,9 +515,9 @@ static void balance(double *tau, const int *stance, double az, const double *tak
 
 static double height(double goal)
 {
-    double e = goal - pos[2];
+    double e = goal + gz - pos[2];
     iz = clamp(iz + KI_Z * e * dt, -3.0, 12.0);     /* it learns the load it carries */
-    return K_Z * e - D_Z * vel[2] + iz;
+    return K_Z * e - D_Z * (vel[2] - slope[0] * vel[0] - slope[1] * vel[1]) + iz;
 }
 
 /* Joint torques that pull foot k to a point in the world, moving at a given speed. */
@@ -423,11 +532,40 @@ static void pull_foot(double *tau, int k, const double *goal, const double *spee
     add_foot(tau, k, f, 1.0);
 }
 
+/* Before the first step: on a slope it can stand with its weight beside the middle of its feet.
+ * Two feet cannot carry it there, so move the body over the middle of the four first. */
+static int lean_first(double *tau)
+{
+    static const int all[4] = {1, 1, 1, 1};
+    double e[2] = {-pos[0], -pos[1]}, asked[3];
+    for (int k = 0; k < 4; k++) {
+        e[0] += foot[k][0] / 4.0;
+        e[1] += foot[k][1] / 4.0;
+    }
+    lean -= dt;
+    if (lean <= 0.0 || hypot(e[0], e[1]) < LEAN) {
+        lean = 0.0;
+        return 0;
+    }
+    memcpy(asked, cmd, sizeof asked);
+    memset(cmd, 0, sizeof cmd);
+    reference();
+    memcpy(cmd, asked, sizeof cmd);
+    vd[0] = clamp(K_LEAN * e[0], -0.3, 0.3);
+    vd[1] = clamp(K_LEAN * e[1], -0.3, 0.3);
+    feel(all);
+    balance(tau, all, height(HEIGHT), NULL);
+    return 1;
+}
+
 static void walk(double *tau)
 {
     if (want != MJRT_ACT_NONE) {
         memset(cmd, 0, sizeof cmd);                 /* stop first */
         want_t = now;
+    }
+    if (lean > 0.0 && lean_first(tau)) {
+        return;
     }
     reference();
     double before = phase;
@@ -441,6 +579,7 @@ static void walk(double *tau)
         leg[k] = fmod(phase + PHASE[k], 1.0);
         stance[k] = leg[k] < DUTY;
     }
+    feel(stance);
     balance(tau, stance, height(HEIGHT), NULL);
 
     const double t_st = PERIOD * DUTY, t_sw = PERIOD * (1.0 - DUTY);
@@ -462,6 +601,8 @@ static void walk(double *tau)
         double x0 = lift_at[k][0], y0 = lift_at[k][1];
         double goal[3] = {x0 + g * (tx - x0), y0 + g * (ty - y0), FOOT_R + LIFT * sin(PI * u) - 0.005 * u};
         double speed[3] = {dg * (tx - x0), dg * (ty - y0), LIFT * PI / t_sw * cos(PI * u)};
+        goal[2] += ground(goal[0], goal[1]);
+        speed[2] += slope[0] * speed[0] + slope[1] * speed[1];
         pull_foot(tau, k, goal, speed, 1.0);
     }
 }
@@ -471,7 +612,7 @@ static void walk(double *tau)
 static void jump(double *tau)
 {
     static const int all[4] = {1, 1, 1, 1};
-    const double z = pos[2], vz = vel[2], v0 = sqrt(2.0 * gravity * JUMP_HEIGHT);
+    const double vz = vel[2], v0 = sqrt(2.0 * gravity * JUMP_HEIGHT);
     double leap[3], s = now - part_t;
 
     memcpy(leap, cmd, sizeof leap);                 /* where to: the speed to take off with */
@@ -479,6 +620,8 @@ static void jump(double *tau)
         memset(cmd, 0, sizeof cmd);
     }
     reference();
+    gz += (slope[0] * vel[0] + slope[1] * vel[1]) * dt;
+    double z = pos[2] - gz;                         /* height is measured from the floor it knows */
     if (part == J_CROUCH) {
         if (s < CROUCH_SECONDS) {
             double goal = z0 + (CROUCH_Z - z0) * smoothstep(s / (0.8 * CROUCH_SECONDS));
@@ -505,9 +648,15 @@ static void jump(double *tau)
         top = z;
     }
     if (part == J_FLY) {
-        double low = fmin(fmin(foot[0][2], foot[1][2]), fmin(foot[2][2], foot[3][2]));
+        double low = HUGE_VAL;
+        int touched = 0;
+        for (int k = 0; k < 4; k++) {
+            low = fmin(low, foot[k][2] - ground(foot[k][0], foot[k][1]));
+            touched |= touch[k];
+        }
+        int down = vz < 0.0 && (low < FOOT_R + 0.008 || touched);
         top = fmax(top, z);
-        if (!(vz < 0.0 && low < FOOT_R + 0.008) && now - part_t < 1.0) {
+        if (!down && now - part_t < 1.0) {
             double length = vz > -0.4 * v0 ? TUCK : REACH;
             for (int j = 0; j < NJ; j++) {
                 tau[j] = d->qfrc_bias[6 + j];
@@ -516,11 +665,15 @@ static void jump(double *tau)
                 double goal[3] = {
                     pos[0] + cy * HIP[k][0] - sy * HIP[k][1] + 0.5 * PERIOD * DUTY * vel[0],
                     pos[1] + sy * HIP[k][0] + cy * HIP[k][1] + 0.5 * PERIOD * DUTY * vel[1],
-                    z - length,
+                    pos[2] - length,
                 };
                 pull_foot(tau, k, goal, vel, 0.6);
             }
             return;
+        }
+        if (down && low > FOOT_R + 0.008) {         /* on something higher than where it took off */
+            gz += low - FOOT_R;
+            z = pos[2] - gz;
         }
         part = J_LAND;
         part_t = now;
@@ -539,6 +692,11 @@ static void jump(double *tau)
     still = 0;
     iz = 0.0;
     memset(swing, 0, sizeof swing);
+    for (int k = 0; k < 4; k++) {
+        contact[k][0] = foot[k][0];
+        contact[k][1] = foot[k][1];
+        contact[k][2] = ground(foot[k][0], foot[k][1]) + FOOT_R;
+    }
     walk(tau);
 }
 
@@ -562,6 +720,24 @@ static void control(double *tau)
     cy = cos(yaw);
     sy = sin(yaw);
     up = rot[8];
+    int down = 0;
+    for (int k = 0; k < 4; k++) {
+        touch[k] = c.rep.sensordata[touch_adr + k] > TOUCH;
+        down += touch[k];
+    }
+    if (down == 4 && (fresh || (mode == M_STAND && leaning))) {
+        /* after a restart, and for as long as it stands on a slope: where is the floor? */
+        double s[2], a = fresh ? 1.0 : K_GROUND * dt;
+        memcpy(contact, foot, sizeof contact);
+        gz = plane(s);
+        slope[0] += a * (s[0] - slope[0]);
+        slope[1] += a * (s[1] - slope[1]);
+        set_posture();
+    }
+    fresh = 0;
+    if (mode == M_STAND || mode == M_POSE) {
+        level();
+    }
 
     decide(c.rep.drive, c.rep.action);
     switch (mode) {
@@ -576,6 +752,7 @@ static void control(double *tau)
                 blend_t = -1.0;
             } else {
                 reference();                        /* all four feet down, at rest */
+                feel(all);
                 balance(last, all, height(HEIGHT), NULL);
                 for (int j = 0; j < NJ; j++) {
                     tau[j] = (1.0 - k) * last[j] + k * tau[j];
@@ -638,6 +815,12 @@ int main(int argc, char **argv)
     for (int b = 0; b < (int)m->nbody; b++) {
         mass += m->body_mass[b];
     }
+    int sensor = mj_name2id(m, mjOBJ_SENSOR, "FL_touch");       /* and the other three after it */
+    if (sensor < 0 || m->sensor_adr[sensor] + 4 > m->nsensordata) {
+        fprintf(stderr, "ctl_quadruped: foot contact sensors missing\n");
+        return EXIT_FAILURE;
+    }
+    touch_adr = m->sensor_adr[sensor];
     gravity = -m->opt.gravity[2];
     jacp = calloc(3 * (size_t)nv, sizeof(double));
 

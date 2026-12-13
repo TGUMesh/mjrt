@@ -106,6 +106,17 @@ carries the robot and keeps it level while the other pair swings to the next ste
 crouches, pushes off, tucks its legs and lands on them. Because it is physics, the stress test
 applies: it walks with 8 kg on its back on a wet floor, and slips on ice.
 
+**Ramps and bumps.** Under **Ground** in the Stress test panel, put a ramp or a field of bumps in
+front of the robot and walk over it. The ramp climbs 25 cm at 12 degrees, and the bumps are up to
+4 cm high. Nobody tells the controller: it has no map and no camera. It works out how high and how
+steep the ground is from where its feet touch it, steps on that plane and leans with it. It can
+stop, turn and jump up there, and gets up again on the slope after a crash. It has limits, too: it
+slips on a wet ramp at speed, and it can walk off the edge.
+
+![The robot dog walking up the ramp on QNX 8.0](docs/codelab/ramp.png)
+
+*Up the ramp, served by QNX 8.0 in QEMU.*
+
 From the QNX shell:
 
 ```sh
@@ -113,6 +124,7 @@ echo "walk 0.5" > /dev/mujoco/quadruped/cmd           # m/s; walk <forward> [lef
 echo "walk 0.5 0 0.8" > /dev/mujoco/quadruped/cmd     # a curve to the left
 echo "jump" > /dev/mujoco/quadruped/cmd               # also: sit, wave, lie, stand
 echo "stop" > /dev/mujoco/quadruped/cmd
+echo "terrain ramp" > /dev/mujoco/quadruped/cmd       # or bumps, or flat
 ```
 
 The viewer asks for one second of walking at a time and renews it while the key is down, so the
@@ -243,7 +255,8 @@ scripts/run-own.sh --stop --name mine --image-dir ~/qnx-vm
   - the quadruped stands up from lying down and survives 100 ms pushes of up to 8 N/kg from five
     directions between front and back (10 N/kg sideways topples it, as in the reference);
   - the cart-pole swings up in under 3 s and holds;
-  - walking, turning, jumping and sitting follow the reference within 2 cm over the whole run;
+  - walking, turning, jumping and sitting follow the reference within 2 cm over the whole run, and
+    walking over the ramp and the bumps within 15 cm;
   - two runs of the same scenario end bit-identical.
 
   `deploy-qemu.sh --loopback` repeats these tests with the C side running on QNX.
@@ -254,9 +267,9 @@ scripts/run-own.sh --stop --name mine --image-dir ~/qnx-vm
 - **The stress test breaks where the reference says:** 23 tests drive the running quadruped on QNX
   through weight, wind, ice, heat and a dead knee. The demo passes with it under the enforced
   security policy, with no new rule.
-- **The robot dog does as it is told:** 29 tests drive it on QNX: walking in every direction,
-  stopping, jumping, jumping out of a walk, the poses, walking under a load, and a controller
-  killed in mid-walk.
+- **The robot dog does as it is told:** 38 tests drive it on QNX: walking in every direction,
+  stopping, jumping, jumping out of a walk, the poses, walking under a load, the ramp and the
+  bumps, and a controller killed in mid-walk and on the slope.
 - **MuJoCo's own unit tests on QNX:** pass/fail counts, the full push map and the policy's evaluation
   are in [`docs/TEST_RESULTS.md`](docs/TEST_RESULTS.md).
 - **Porting notes:** [`docs/PORTING.md`](docs/PORTING.md). It covers why the port turns LTO off and

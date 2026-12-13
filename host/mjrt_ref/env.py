@@ -1,4 +1,4 @@
-"""Stress test: payload, wind, floor and motor heat (reference version).
+"""Stress test: payload, wind, floor, terrain and motor heat (reference version).
 
 Mirrors mjrt/env.c, which runs the same physics on QNX. Used by host/stress_map.py
 (the breaking-point table) and by the mock.
@@ -9,6 +9,7 @@ What is modelled, and how far it goes:
   wind   aerodynamic drag F = 1/2 rho Cd A v^2 on the payload body and its load, in
          gusts (an Ornstein-Uhlenbeck process with a fixed seed). The legs' drag is left out.
   floor  only the friction coefficient of a wet or icy floor. No water is simulated.
+  terrain  a ramp or bumps: geometry in the model, put in front of the robot when wanted.
   heat   a first-order temperature model per motor with a torque limit that falls
          when the motor is hot. The constants are illustrative, not a datasheet's.
 Copyright 2026 The mjrt authors. Licensed under the Apache License, Version 2.0.
@@ -35,6 +36,7 @@ T_WARN, T_CUT = 90.0, 130.0               # full torque below T_WARN, none above
 UP_SECONDS = 0.5                          # standing this long counts as "up"
 DOWN_SECONDS = 0.3                        # not standing this long counts as "down"
 HELD_SECONDS = 1.0                        # "held": the load this long before going down
+TERRAIN_AHEAD = 0.6                       # m in front of the robot's middle
 STORM = (15.0, 90.0, 0.5)                 # m/s, degrees, gust
 
 
@@ -59,6 +61,7 @@ class Env:
         self.is_motor = [int(m.actuator_gaintype[i]) == int(mujoco.mjtGain.mjGAIN_FIXED)
                          and int(m.actuator_biastype[i]) == int(mujoco.mjtBias.mjBIAS_NONE)
                          and m.actuator_ctrlrange[i, 0] < m.actuator_ctrlrange[i, 1] for i in range(m.nu)]
+        self.terrain = 0                                  # body id of terrain_<name>, 0: flat
         self.load = 0.0
         self.rng = 0x9E3779B9
         self.up, self.down, self.up_for, self.down_for = False, False, 0.0, 0.0
@@ -111,20 +114,58 @@ class Env:
         # A contact uses the larger friction of its two geoms, so lower all of them.
         self.m.geom_friction[:, 0] = self.orig_friction if mu is None else np.minimum(self.orig_friction, mu)
 
-    def clear(self) -> None:
+    def _move_terrain(self, d: mujoco.MjData, b: int, pos, yaw: float) -> None:
+        k = int(self.m.body_mocapid[b])
+        d.mocap_pos[k] = d.xpos[b] = pos
+        d.mocap_quat[k] = d.xquat[b] = (math.cos(yaw / 2), 0.0, 0.0, math.sin(yaw / 2))
+
+    def set_terrain(self, name: str, d: mujoco.MjData) -> None:
+        """The body terrain_<name> comes in front of the robot; the one that was there leaves."""
+        b = 0 if name == "flat" else self.m.body("terrain_" + name).id
+        if self.terrain:
+            self._move_terrain(d, self.terrain, self.m.body_pos[self.terrain], 0.0)
+        self.terrain = b
+        if b:
+            p, r = d.xpos[self.wind_body], d.xmat[self.wind_body].reshape(3, 3)
+            yaw = math.atan2(r[1, 0], r[0, 0])
+            self._move_terrain(d, b, (p[0] + TERRAIN_AHEAD * math.cos(yaw), p[1] + TERRAIN_AHEAD * math.sin(yaw), 0.0), yaw)
+
+    def terrain_name(self) -> str:
+        return self.m.body(self.terrain).name.removeprefix("terrain_") if self.terrain else "flat"
+
+    def ground_under(self, d: mujoco.MjData, b: int) -> float:
+        """How high the terrain is under body b: the mean of four points, at its corners."""
+        if not self.terrain:
+            return 0.0
+        m, total = self.m, 0.0
+        r, down = d.xmat[b].reshape(3, 3), np.array([0.0, 0.0, -1.0])
+        geoms = range(m.body_geomadr[self.terrain], m.body_geomadr[self.terrain] + m.body_geomnum[self.terrain])
+        for x, y in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
+            start = d.xpos[b] + r[:, 0] * x * self.half[0] + r[:, 1] * y * self.half[1]
+            start[2], top = 10.0, 0.0
+            for i in geoms:
+                dist = mujoco.mju_rayGeom(d.geom_xpos[i], d.geom_xmat[i], m.geom_size[i], start, down, int(m.geom_type[i]))
+                if dist >= 0.0:
+                    top = max(top, 10.0 - dist)
+            total += top
+        return total / 4.0
+
+    def clear(self, d: mujoco.MjData) -> None:
         self._clear_values()
+        self.set_terrain("flat", d)
         if self.body >= 0:
             self.set_load(0.0)
         self.set_floor("dry")
 
-    def on_reset(self) -> None:
-        """The conditions stay, the robot starts afresh and cool."""
+    def on_reset(self, d: mujoco.MjData) -> None:
+        """The conditions stay, the robot starts afresh and cool, with the terrain in front of it again."""
+        self.set_terrain(self.terrain_name(), d)
         self.up, self.down, self.ramp, self.up_for, self.down_for = False, False, 0.0, 0.0, 0.0
         self.temp[:] = self.ambient
         self.hot = [0] * self.m.nu
 
     # ---------------------------------------------------------------- for the mock: the cmd verbs and files
-    def command(self, verb: str, args: list[str]) -> int:
+    def command(self, verb: str, args: list[str], d: mujoco.MjData) -> int:
         """env_command() in mjrt/env.c; returns the HTTP status mjweb would give."""
         def num(s, lo, hi):
             v = float(s)
@@ -153,6 +194,9 @@ class Env:
             elif verb == "floor":
                 (name,) = args
                 self.set_floor(name.lower())
+            elif verb == "terrain":
+                (name,) = args
+                self.set_terrain(name.lower(), d)
             elif verb == "heat":
                 (t,) = args
                 self.ambient = num(t, AMBIENT_MIN, AMBIENT_MAX)
@@ -166,7 +210,7 @@ class Env:
                 self.wind, self.wind_deg, self.gust = STORM
                 self.set_floor("wet")
             elif verb == "env" and [a.lower() for a in args] == ["clear"]:
-                self.clear()
+                self.clear(d)
             else:
                 return 400
         except (ValueError, KeyError):
@@ -177,7 +221,7 @@ class Env:
         """The "env" object of the state file (mjrt/export.c)."""
         return {"payload": self.body, "load": round(self.load, 2), "ramp": self.ramp, "wind": self.wind,
                 "wind_deg": self.wind_deg, "gust": self.gust, "wind_now": round(self.wind_now, 1),
-                "floor": self.floor, "ambient": round(self.ambient), "up": int(self.up), "down": int(self.down),
+                "floor": self.floor, "terrain": self.terrain_name(), "ambient": round(self.ambient), "up": int(self.up), "down": int(self.down),
                 "motor_c": [round(float(t)) for t in self.temp],
                 "motor_scale": [round(float(s), 2) for s in self.scale]}
 
@@ -188,7 +232,8 @@ class Env:
                       f"{' (ramp running)' if self.ramp > 0 else ''}",
                       f"robot    {'DOWN' if self.down else 'standing' if self.up else 'not standing yet'}"]
         lines += [f"wind     {self.wind:.1f} m/s towards {self.wind_deg:.0f} deg, gust {self.gust:.2f} "
-                  f"(now {self.wind_now:.1f} m/s)", f"floor    {self.floor}", f"ambient  {self.ambient:.0f} C"]
+                  f"(now {self.wind_now:.1f} m/s)", f"floor    {self.floor}", f"terrain  {self.terrain_name()}",
+                  f"ambient  {self.ambient:.0f} C"]
         lines += [f"motor    {self.m.actuator(i).name:<16} {self.temp[i]:5.1f} C  {100 * self.scale[i]:3.0f}%"
                   for i in range(self.m.nu)]
         return "\n".join(lines) + "\n"
@@ -254,7 +299,8 @@ class Env:
         return f" with {self.load:.1f} kg on top" if self.load > 0 else ""
 
     def is_standing(self, d: mujoco.MjData) -> bool:
-        return bool(d.xmat[self.body].reshape(3, 3)[2, 2] > 0.9 and d.xpos[self.body][2] > self.min_height)
+        z = float(d.xpos[self.body][2]) - self.ground_under(d, self.body)
+        return bool(d.xmat[self.body].reshape(3, 3)[2, 2] > 0.9 and z > self.min_height)
 
     def after_step(self, d: mujoco.MjData, dt: float, safe: bool = False) -> None:
         """Down detection and the load ramp. `safe`: the safe action is on."""

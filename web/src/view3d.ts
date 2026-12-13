@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { Geom, Model, State } from './api';
-import type { SceneMeta } from './scenes';
+import { TERRAIN, type SceneMeta } from './scenes';
 
 export type PushHandler = (body: number, force: [number, number, number]) => void;
 
@@ -48,6 +48,15 @@ function makeGeom(g: Geom): THREE.Mesh | null {
   mesh.castShadow = al > 0.5;
   mesh.receiveShadow = true;
   return mesh;
+}
+
+/** Lines across the top of a ramp, so that its slope shows. */
+function rungs([a, b, c]: number[]): THREE.LineSegments {
+  const p: number[] = [];
+  for (let x = -a + 0.15; x < a - 0.05; x += 0.15) p.push(x, -b, c + 0.001, x, b, c + 0.001);
+  return new THREE.LineSegments(
+    new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(p, 3)),
+    new THREE.LineBasicMaterial({ color: 0x55617a }));
 }
 
 /** An invisible, slightly fatter copy of a geom for picking, so thin parts (a pole, a calf)
@@ -119,6 +128,9 @@ export class View3D {
   );
   private streaks = Array.from({ length: STREAKS }, () => new THREE.Vector3(
     Math.random() * 4 - 2, Math.random() * 4 - 2, 0.03 + Math.random() * 0.9));
+  private rough = false;
+  private stepBack = 0;
+  private lifted = false;                    // the view is above its usual height
   private lastFrame = 0;
   private latest?: State;
   private appliedTick = -1;
@@ -215,7 +227,15 @@ export class View3D {
       if (!mesh) continue;
       this.bodies[g.body].add(mesh);
       this.bodyMeshes[g.body].push(mesh);
-      const proxy = g.body > 0 ? makeHitProxy(g) : null;
+      const ground = model.bodies[g.body].name.startsWith(TERRAIN);
+      if (ground) {                           // edges make steps and slopes easier to see
+        mesh.castShadow = false;
+        (mesh.material as THREE.MeshStandardMaterial).roughness = 0.95;
+        mesh.add(new THREE.LineSegments(
+          new THREE.EdgesGeometry(mesh.geometry, 30), new THREE.LineBasicMaterial({ color: 0x8c9bb5 })));
+        if (g.type === 'box' && g.size[0] > 0.3) mesh.add(rungs(g.size));
+      }
+      const proxy = g.body > 0 && !ground ? makeHitProxy(g) : null;
       if (proxy) {
         proxy.userData.body = g.body;
         this.bodies[g.body].add(proxy);
@@ -353,6 +373,7 @@ export class View3D {
         const g = this.bodies[b];
         g.position.set(s.xpos[3 * b], s.xpos[3 * b + 1], s.xpos[3 * b + 2]);
         g.quaternion.set(s.xquat[4 * b + 1], s.xquat[4 * b + 2], s.xquat[4 * b + 3], s.xquat[4 * b]);
+        g.visible = g.position.z > -5;        // terrain that is not in use is parked far below
       }
       this.appliedTick = s.tick;
       this.applyEnv(s);
@@ -367,7 +388,21 @@ export class View3D {
       // ease after the robot, but never let it get more than 0.3 m ahead (it can skate on ice)
       const gap = Math.hypot(p.x - t.x, p.y - t.y);
       const k = Math.max(0.05, 1 - 0.3 / Math.max(gap, 1e-6));
-      this.tmp.set((p.x - t.x) * k, (p.y - t.y) * k, 0);
+      // up the ramp too, but slowly, so the view does not bob with every jump
+      const rough = !!s?.env && s.env.terrain !== 'flat';
+      const z = (this.meta?.camera.target[2] ?? 0) + (rough ? Math.min(0.3, Math.max(0, p.z - 0.33)) : 0);
+      const dz = rough || this.lifted ? (z - t.z) * 0.03 : 0;
+      this.lifted = rough || Math.abs(z - t.z) > 0.002;
+      if (rough !== this.rough) {
+        this.rough = rough;
+        this.stepBack = rough ? 45 : 0;       // frames: step back once, to see what is ahead
+      }
+      if (this.stepBack > 0) {
+        this.stepBack--;
+        this.tmp2.subVectors(this.camera.position, t);
+        if (this.tmp2.length() < 2.3) this.camera.position.addScaledVector(this.tmp2, 0.011);
+      }
+      this.tmp.set((p.x - t.x) * k, (p.y - t.y) * k, dz);
       t.add(this.tmp);
       this.camera.position.add(this.tmp);
     }
