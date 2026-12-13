@@ -19,10 +19,18 @@ export interface Stats {
   safe_engaged: number; watchdog_kills: number;
   step_us: [number, number, number]; jitter_us_max: number; hist: number[];
 }
+/** The stress test (mjrt/env.c). payload: the body that carries the load, -1 if the scene has none. */
+export interface Env {
+  payload: number; load: number; ramp: number;
+  wind: number; wind_deg: number; gust: number; wind_now: number;
+  floor: 'dry' | 'wet' | 'ice'; ambient: number; up: number; down: number;
+  motor_c: number[]; motor_scale: number[];
+}
 export interface State {
   scene: string; tick: number; t: number; epoch: number; safe: number; forced: number; paused: number;
-  ctl: { connected: number; pid: number; restarts: number; missed: number };
+  ctl: { connected: number; pid: number; restarts: number; missed: number; drives: number };
   stats: Stats;
+  env?: Env;
   xpos: number[]; xquat: number[]; qpos: number[]; ctrl: number[]; sensor: number[];
   events: MjEvent[];
 }

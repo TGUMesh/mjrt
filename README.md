@@ -67,8 +67,9 @@ flowchart LR
    connection to mjrt and no other private service: no network
    ([`docs/SECURITY.md`](docs/SECURITY.md)).
 5. **Two scenes, two kinds of control:**
-   - A 12-joint quadruped held up by a model-based stance controller. It links MuJoCo on QNX and
-     uses its own internal model (`mj_forward` → gravity and Coriolis terms) plus PD control.
+   - A 12-joint robot dog that stands, walks, turns, jumps and sits on command
+     ([Drive the robot dog](#drive-the-robot-dog)). Its controller links MuJoCo on QNX and works
+     out from its own internal model, every tick, how hard each foot has to push.
    - A cart-pole swung up and balanced by a small neural network policy trained on a laptop
      (cross-entropy method, no GPU), running as plain C on QNX.
 
@@ -87,6 +88,71 @@ cat /dev/mujoco/quadruped/stats                       # our loop's timing, misse
 echo "0 80 0 100" > /dev/mujoco/quadruped/push/torso  # 80 N sideways for 100 ms
 echo "fault kill" > /dev/mujoco/quadruped/cmd         # kill the controller; watch SLM bring it back
 slog2info | grep mjrt                                 # the same events, in the QNX system log
+```
+
+## Drive the robot dog
+
+In the viewer's Quadruped tab, hold **W A S D** or the arrow keys, or the buttons of the **Drive**
+panel. Shift with left or right steps sideways, **J** jumps and **F** switches to the fast trot.
+The panel also makes it sit, wave a paw, lie down and stand up.
+
+![The robot dog in mid-jump on QNX 8.0, all four feet off the ground, with the Drive panel on the left](docs/codelab/dog.png)
+
+*A leap out of a walk, served by QNX 8.0 in QEMU and paused in the air.*
+
+Nothing is an animation. mjrt passes the command on with the next state, and the controller turns
+it into twelve motor torques, 500 times a second. Walking is a trot: one diagonal pair of legs
+carries the robot and keeps it level while the other pair swings to the next step. For a jump it
+crouches, pushes off, tucks its legs and lands on them. Because it is physics, the stress test
+applies: it walks with 8 kg on its back on a wet floor, and slips on ice.
+
+From the QNX shell:
+
+```sh
+echo "walk 0.5" > /dev/mujoco/quadruped/cmd           # m/s; walk <forward> [left] [turn, rad/s] [seconds]
+echo "walk 0.5 0 0.8" > /dev/mujoco/quadruped/cmd     # a curve to the left
+echo "jump" > /dev/mujoco/quadruped/cmd               # also: sit, wave, lie, stand
+echo "stop" > /dev/mujoco/quadruped/cmd
+```
+
+The viewer asks for one second of walking at a time and renews it while the key is down, so the
+robot stops by itself if the browser goes away. How the controller works:
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#driving-the-quadruped).
+
+## Stress it until it breaks
+
+The viewer's **Stress test** panel changes the world around the quadruped while it runs. The
+controller is never told. Like a real robot's, it only sees the joints and the torso move.
+
+![The stress test on QNX 8.0: about 20 kg of plates on the quadruped's back, its hind legs have given way, and the banner says Broke at 20.3 kg](docs/codelab/stress.png)
+
+*The stress test, served by QNX 8.0 in QEMU: 20.3 kg of plates, and the hind legs have given way.*
+
+| Control | What mjrt changes | What happens |
+|---|---|---|
+| **Weight** | Real mass and inertia on the torso | 10 kg: it sags 1 cm and holds. Adding weight steadily, it sits down at about 19 to 20 kg |
+| **Wind** | Drag on the torso and its load, in gusts | It stands through gusts around 15 m/s. From 20 m/s, wind from the side blows it over |
+| **Floor** | The friction coefficient: dry, wet, ice | On ice a gale doesn't topple it: it slides away, still standing |
+| **Heat** | A temperature model per motor that limits a hot motor's torque | 16 kg holds at 25 °C, and goes down after about two minutes at 45 °C |
+| **Break a knee** | That motor gives no torque | It goes down at once |
+
+There is no scripted breaking point. The physics decides, and the robot goes down at the load the
+Python reference predicts: 19.1 kg in both, with weight added at 0.5 kg/s
+([`docs/TEST_RESULTS.md`](docs/TEST_RESULTS.md#7-the-stress-test)). The models are simple on
+purpose: no water is simulated, only a wet floor's friction, and the motor constants are
+illustrative, not a datasheet's ([`mjrt/env.c`](mjrt/env.c)).
+
+It all works from the QNX shell too:
+
+```sh
+echo "load 10" > /dev/mujoco/quadruped/cmd            # kg on its back
+echo "load ramp 0.5" > /dev/mujoco/quadruped/cmd      # half a kilogram more every second, until it goes down
+echo "wind 15 90 0.5" > /dev/mujoco/quadruped/cmd     # m/s, direction, gusts; also: storm
+echo "floor ice" > /dev/mujoco/quadruped/cmd
+echo "heat 45" > /dev/mujoco/quadruped/cmd            # air temperature, C
+echo "motor FL_knee 0" > /dev/mujoco/quadruped/cmd    # a dead knee
+cat /dev/mujoco/quadruped/env                         # all of it, with the motor temperatures
+echo "env clear" > /dev/mujoco/quadruped/cmd
 ```
 
 ## Build your own
@@ -118,10 +184,21 @@ end
 -- optional: function init(model) ... end   (model.nu, model.qpos["shoulder"], model.ctrl_max[i], ...)
 ```
 
-Three examples, original to this project, are in [`models/play/`](models/play):
+Five examples, original to this project, are in [`models/play/`](models/play):
+- a six-legged robot that stands up and walks (18 motors, a tripod gait, inverse kinematics for
+  every foot);
+- a two-wheeled robot that gets up off its bumper and balances while it rolls back and forth;
 - a pendulum swung up by energy pumping with a motor too weak to lift it;
 - a two-link arm drawing a circle (inverse kinematics plus gravity compensation);
 - the cart-pole balanced by LQR gains computed with MuJoCo's own linearization.
+
+**Describe a robot** (a preview): type "a six-legged robot that walks", and the panel writes the
+robot's model and code into the editor and runs them on QNX. **There is no AI model behind it yet.**
+It matches your words to one of the five examples above ([`web/src/builder.ts`](web/src/builder.ts)),
+and says so when none fits. It shows how a code-writing model could plug in: everything after the
+words, from MuJoCo's check on QNX to the sandbox the code runs in, is the real path.
+
+![The Playground on QNX 8.0 with the Describe a robot preview: the six-legged walker it picked is walking, and its Lua code is in the editor](docs/codelab/builder.png)
 
 Uploads are accepted only from `127.0.0.1`, which is where the SSH tunnel arrives. mjweb, which
 serves the viewer to the network, refuses them from anywhere else
@@ -162,17 +239,24 @@ scripts/run-own.sh --stop --name mine --image-dir ~/qnx-vm
 
 - **The controllers behave on MuJoCo's C library exactly as designed.** Their C sources, compiled
   unchanged against MuJoCo 4.1.0 built with the port's options, match the Python reference
-  implementations within 1e-6:
+  implementations (within 1e-6, except where noted):
   - the quadruped stands up from lying down and survives 100 ms pushes of up to 8 N/kg from five
     directions between front and back (10 N/kg sideways topples it, as in the reference);
   - the cart-pole swings up in under 3 s and holds;
+  - walking, turning, jumping and sitting follow the reference within 2 cm over the whole run;
   - two runs of the same scenario end bit-identical.
 
   `deploy-qemu.sh --loopback` repeats these tests with the C side running on QNX.
-- **The Playground's controller is tested the same way:** 17 tests run `ctl_lua` with the
+- **The Playground's controller is tested the same way:** 19 tests run `ctl_lua` with the
   examples and with broken code (syntax and runtime errors, endless loops, a memory bomb, wrong
   return values, NaN, attempts to reach files or load code, hot reload). All pass with `ctl_lua`
   running on QNX, and the whole demo passes on the image that enforces the security policy.
+- **The stress test breaks where the reference says:** 23 tests drive the running quadruped on QNX
+  through weight, wind, ice, heat and a dead knee. The demo passes with it under the enforced
+  security policy, with no new rule.
+- **The robot dog does as it is told:** 29 tests drive it on QNX: walking in every direction,
+  stopping, jumping, jumping out of a walk, the poses, walking under a load, and a controller
+  killed in mid-walk.
 - **MuJoCo's own unit tests on QNX:** pass/fail counts, the full push map and the policy's evaluation
   are in [`docs/TEST_RESULTS.md`](docs/TEST_RESULTS.md).
 - **Porting notes:** [`docs/PORTING.md`](docs/PORTING.md). It covers why the port turns LTO off and
@@ -214,15 +298,15 @@ mkdir -p ~/qnx-vm && (cd ~/qnx-vm && mkqnximage --type=qemu --arch=x86_64 --cpu=
 scripts/deploy-qemu.sh --image-dir ~/qnx-vm --tunnel
 ```
 
-Then open **http://localhost:8080** in Windows. `scripts/demo.sh` drives every push and fault
-from a second terminal.
+Then open **http://localhost:8080** in Windows. `scripts/demo.sh` drives every push, fault and
+stress test from a second terminal.
 
 Two more checks run on the target:
 
 - `scripts/build-all.sh --tests` with `deploy-qemu.sh --tests` copies MuJoCo's unit tests there;
   run them with `qnxtests.sh`.
 - `deploy-qemu.sh --loopback` runs the controllers against the Python reference, with the C side
-  on QNX.
+  on QNX, then the stress and driving tests against the running quadruped.
 
 With security policies: [`docs/SECURITY.md`](docs/SECURITY.md).
 
@@ -244,15 +328,15 @@ PYTHONPATH=host python host/mock_mjrt.py --port 8091 --web web/dist
 | Path | What |
 |---|---|
 | [`ports/mujoco/`](ports/mujoco) | The MuJoCo port in qnx-ports `build-files` format: makefiles, toolchain, the patches, `qnxtests.sh`, README |
-| [`mjrt/`](mjrt) | The physics server: timer and step loop, `/dev/mujoco` resource manager, events, state export |
-| [`controllers/`](controllers) | Quadruped stance controller (links MuJoCo), neural cart-pole policy, the Playground's Lua runner, a C template for your own, shared client code |
+| [`mjrt/`](mjrt) | The physics server: timer and step loop, `/dev/mujoco` resource manager, drive commands, the stress test, events, state export |
+| [`controllers/`](controllers) | Quadruped controller: stand, walk, jump (links MuJoCo), neural cart-pole policy, the Playground's Lua runner, a C template for your own, shared client code |
 | [`mjweb/`](mjweb) | Small C web server: the viewer's files, a JSON API, Server-Sent Events at 60 Hz |
 | [`web/`](web) | The viewer: TypeScript, three.js, Vite |
 | [`qnx/`](qnx) | SLM configuration, start/stop/trace scripts, security policy fallback |
 | [`models/`](models) | The two scenes (original models), the policy's weights, the Playground's examples |
-| [`host/`](host) | Policy training, Python reference controllers, the push map, the mock |
+| [`host/`](host) | Policy training, Python reference controllers and stress test, the push and stress maps, the mock |
 | [`scripts/`](scripts) | WSL setup, build, deploy, demo, your own scene, security policy review, the QNX API map generator |
-| [`tests/`](tests) | Loopback tests (controllers vs references), policy review tests, C compile check |
+| [`tests/`](tests) | Loopback tests (controllers vs references), stress and driving tests for a running mjrt, policy review tests, C compile check |
 | [`docs/`](docs) | Architecture, porting notes, security, QNX evidence map, test results, the codelab draft |
 
 ## Credits

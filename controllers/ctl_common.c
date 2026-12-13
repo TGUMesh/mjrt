@@ -128,7 +128,7 @@ int ctl_step(mjrt_client_t *c, const double *ctrl, int nu)
     if (nu > MJRT_MAX_U) {
         nu = MJRT_MAX_U;
     }
-    c->req.flags = 0;
+    c->req.flags = c->drives ? MJRT_REQ_DRIVES : 0;
     c->req.nu = (uint32_t)nu;
     for (int i = 0; i < nu; i++) {
         c->req.ctrl[i] = c->nan_ticks > 0 ? NAN : ctrl[i];
@@ -229,7 +229,7 @@ void ctl_compute_end(mjrt_client_t *c)
     if (us > c->us_max) {
         c->us_max = us;
     }
-    if (++c->n == 2500 && !c->has_note) {     /* every ~5 s at 500 Hz */
+    if (++c->n >= 2500 && !c->has_note) {     /* every ~5 s at 500 Hz */
         ctl_note(c, "compute time per tick: avg %.1f us, max %.1f us", c->us_sum / (double)c->n, c->us_max);
         c->n = 0;
         c->us_sum = 0.0;

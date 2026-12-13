@@ -100,6 +100,13 @@ fi
 
 if [ "$START" = 1 ]; then
     on_target "PATH=/data/mjrt/bin:\$PATH /data/mjrt/bin/mjrt-start.sh $MODE"
+    if [ "$LOOPBACK" = 1 ]; then
+        echo "stress tests: the running quadruped on $IP"
+        if ! MJRT_URL=http://$IP:8080 "$PY" -m pytest -v -p no:cacheprovider \
+                "$REPO/tests/test_stress.py" "$REPO/tests/test_drive.py" 2>&1 | tee -a "$OUT"; then
+            echo "warning: stress tests failed on the target (see $OUT)" >&2
+        fi
+    fi
 fi
 if [ "$TUNNEL" = 1 ]; then
     echo "viewer: http://localhost:8080  (forwarded to $IP:8080; Ctrl-C to stop)"

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Drive the whole demo through mjweb's HTTP API: pushes and every fault, on the built-in
-# scenes, and the Playground's uploads (good and broken Lua, a model swap, a rejected
-# model), then print each scene's counters and event log. Works against QNX
+# scenes, driving the quadruped, the stress test (weight until the quadruped goes down, storm, ice, heat), and the
+# Playground's uploads (good and broken Lua, a model swap, a rejected model), then print
+# each scene's counters and event log. Works against QNX
 # (http://localhost:8080 through scripts/deploy-qemu.sh --tunnel) and against the
 # host mock (host/mock_mjrt.py, http://localhost:8091).
 # Copyright 2026 The mjrt authors. Licensed under the Apache License, Version 2.0.
@@ -19,7 +20,7 @@ for a in "$@"; do
         --learn) LEARN=1 ;;
         --fast) PACE=0.4 ;;
         http*) BASE=${a%/} ;;
-        *) sed -n '2,15p' "$0" >&2; exit 2 ;;
+        *) sed -n '2,16p' "$0" >&2; exit 2 ;;
     esac
 done
 
@@ -30,8 +31,8 @@ REPO=$(cd "$(dirname "$0")/.." && pwd)
 # Playground: upload a file (model.xml goes to model.next.xml until "reload" accepts it).
 put() { echo "  playground: upload $1 ($2)"; curl -fsS -X PUT --data-binary "@$3" "$BASE/api/play/$1" >/dev/null; }
 put_text() { echo "  playground: upload $1 ($2)"; printf '%s\n' "$3" | curl -fsS -X PUT --data-binary @- "$BASE/api/play/$1" >/dev/null; }
-said() {       # the playground's latest event that matches $1
-    curl -fsS "$BASE/api/s/playground/events" | grep -a -E "$1" | tail -n 1 | sed 's/^/    -> /' | cut -c1-200
+said() {       # the latest event that matches $1, of the playground or of scene $2
+    curl -fsS "$BASE/api/s/${2:-playground}/events" | grep -a -E "$1" | tail -n 1 | sed 's/^/    -> /' | cut -c1-200
 }
 reload() {     # expected HTTP code; a model mjrt accepts restarts the scene through SLM
     echo "  playground: reload (expect $1)"
@@ -64,6 +65,35 @@ scenario() {   # scene body push_force
     cmd "$s" pause;               wait_s 1
     cmd "$s" resume;              wait_s 2
 }
+
+echo "== quadruped: driving (real pauses, also with --fast)"
+Q=quadruped
+cmd $Q "env clear"; cmd $Q reset;       sleep 4
+cmd $Q "walk 0.8";                      sleep 3    # a trot
+cmd $Q jump;                            sleep 4    # out of the walk: a leap, then it walks on
+said "jumped" $Q
+cmd $Q "walk 0.4 0 1";                  sleep 3    # a curve
+cmd $Q stop;                            sleep 2
+cmd $Q sit;                             sleep 2
+cmd $Q wave;                            sleep 5
+cmd $Q stand;                           sleep 3
+
+echo "== quadruped: stress test (real pauses, also with --fast)"
+cmd $Q "env clear"; cmd $Q reset;       sleep 4
+cmd $Q "load 10";                       sleep 3    # it sags and holds
+cmd $Q "load ramp 1";                   sleep 14   # the controller is not told: at about 20 kg it goes down
+said "breaking point" $Q
+cmd $Q "env clear"; cmd $Q reset;       sleep 4
+cmd $Q storm;                           sleep 5    # 15 m/s gusts, wet floor: it stands
+cmd $Q "floor ice"; cmd $Q "wind 25 90 0.5"; sleep 5    # it slides away, upright
+echo "    -> torso is now at $(curl -fsS "$BASE/api/s/$Q/bodies" | awk '$2 == "torso" { print "x " $3 " m, y " $4 " m, z " $5 " m" }')"
+cmd $Q "env clear"; cmd $Q reset;       sleep 4
+cmd $Q "heat 60"; cmd $Q "load 25";     sleep 20   # down, and the hind motors overheat
+said "torque limited" $Q
+cmd $Q "env clear"; cmd $Q reset;       sleep 4
+cmd $Q "motor FL_knee 0";               sleep 3    # one dead motor
+said "DOWN" $Q
+cmd $Q "env clear"; cmd $Q reset;       sleep 4
 
 scenario quadruped torso "50 0 0 100"
 scenario cartpole pole "1.5 0 0 100"

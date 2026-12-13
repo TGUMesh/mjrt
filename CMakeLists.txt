@@ -33,6 +33,8 @@ add_compile_options(-Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initi
 add_executable(mjrt
   mjrt/main.c
   mjrt/physics.c
+  mjrt/env.c
+  mjrt/drive.c
   mjrt/resmgr.c
   mjrt/export.c
   mjrt/events.c

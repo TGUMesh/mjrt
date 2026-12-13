@@ -15,6 +15,7 @@ typedef struct {
     mjrt_step_rep_t rep;
     char            note[MJRT_NOTE_LEN];
     int             has_note;
+    int             drives;          /* set after ctl_open(): it follows rep.drive and rep.action */
     int             nan_ticks;       /* > 0 while the NaN fault is active */
     uint64_t        cps;             /* ClockCycles() per second */
     /* our own compute-time statistics, reported to mjrt every few seconds */

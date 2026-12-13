@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.." || exit 2
 : "${MUJOCO_INCLUDE:?set MUJOCO_INCLUDE to the include directory of MuJoCo 4.1.0}"
 CC=${CC:-gcc}
 rc=0
-FILES="mjrt/main.c mjrt/physics.c mjrt/resmgr.c mjrt/export.c mjrt/events.c
+FILES="mjrt/main.c mjrt/physics.c mjrt/env.c mjrt/drive.c mjrt/resmgr.c mjrt/export.c mjrt/events.c
        controllers/ctl_common.c controllers/ctl_quadruped.c controllers/ctl_policy.c
        controllers/ctl_template.c mjweb/mjweb.c"
 LUA_FLAG=""

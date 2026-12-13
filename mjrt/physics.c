@@ -76,6 +76,8 @@ static void do_reset(void)
     }
     mj_forward(g.m, g.d);
     memset(g.push, 0, sizeof g.push);
+    env_on_reset();
+    drive_clear();
     g.epoch++;
     g.reset_pending = 0;
     g.reset_key = -1;
@@ -119,6 +121,9 @@ static void reply_to_controller(void)
     rep.status = (g.safe_active ? MJRT_ST_SAFE : 0u) | (g.paused ? MJRT_ST_PAUSED : 0u);
     rep.fault = g.fault_pending;
     g.fault_pending = MJRT_FAULT_NONE;
+    rep.action = g.drive.action;
+    g.drive.action = MJRT_ACT_NONE;
+    memcpy(rep.drive, g.drive.v, sizeof rep.drive);
     rep.nq = (uint32_t)g.nq;
     rep.nv = (uint32_t)g.nv;
     rep.nu = (uint32_t)g.nu;
@@ -195,17 +200,27 @@ static void tick(void)
         kill(g.ctl_pid, SIGKILL);
     }
 
-    /* 3. operator pushes */
+    /* What the motors deliver can be less than the command (hot or weak motors). The
+     * command itself is kept: a later tick without a fresh one applies it again. */
+    static double cmd[MJRT_MAX_U];
+    double dt = g.m->opt.timestep;
+    memcpy(cmd, d->ctrl, sizeof(double) * (size_t)g.nu);
+    if (!g.paused) {
+        env_limit_motors(d, dt);
+    }
+
+    /* 3. operator pushes and the wind, for this step only */
     for (int i = 0; i < (int)(sizeof g.push / sizeof g.push[0]); i++) {
         if (g.push[i].ticks_left > 0) {
             double *f = d->xfrc_applied + 6 * g.push[i].body;
-            f[0] = g.push[i].f[0];
-            f[1] = g.push[i].f[1];
-            f[2] = g.push[i].f[2];
-            if (--g.push[i].ticks_left == 0) {
-                f[0] = f[1] = f[2] = 0.0;
-            }
+            f[0] += g.push[i].f[0];
+            f[1] += g.push[i].f[1];
+            f[2] += g.push[i].f[2];
+            g.push[i].ticks_left--;
         }
+    }
+    if (!g.paused) {
+        env_apply_wind(d, dt);
     }
 
     /* 4. physics */
@@ -213,11 +228,15 @@ static void tick(void)
         uint64_t s0 = ClockCycles();
         mj_step(g.m, d);
         trace_logi(MJRT_TR_STEP_DONE, tno, cycles_to_ns(ClockCycles() - s0));
+        drive_tick(dt);
+        env_after_step(d, dt);
     }
+    memset(d->xfrc_applied, 0, sizeof(double) * 6 * (size_t)g.nbody);
 
     /* 5. publish and release the controller */
     publish();
     trace_logi(MJRT_TR_REPLY, tno, g.ctl_rcvid != 0);
+    memcpy(d->ctrl, cmd, sizeof(double) * (size_t)g.nu);
     reply_to_controller();
 
     /* 6. our own timing (ClockCycles: free-running CPU cycle counter) */

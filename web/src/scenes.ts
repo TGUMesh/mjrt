@@ -25,6 +25,8 @@ export interface SceneMeta {
    *  Kept inside what the scene's controller is shown to survive (see docs/TEST_RESULTS.md). */
   push: { nudge: number; max: number };
   camera: { position: [number, number, number]; target: [number, number, number]; follow?: string };
+  /** The body that shows motor i's heat in the 3D view (stress test). */
+  motorBody?: (i: number) => number;
 }
 
 const bodyZ = (name: string) => (s: State, m: Model) => {
@@ -42,21 +44,22 @@ export const SCENES: Record<string, SceneMeta> = {
     title: 'Quadruped',
     controller: 'ctl_quadruped',
     description:
-      'Model-based stance control. The controller links MuJoCo and evaluates the robot’s own dynamics every tick (gravity, Coriolis, foot Jacobians) for its feedforward torques.',
+      'Stands, walks, turns and jumps on command. The controller links MuJoCo and works out every tick, from the robot’s own dynamics, how hard each foot has to push.',
     safeAction: 'joint damping: the robot sinks down gently',
     safeShort: 'damping',
     safeVerb: 'damps every joint, so the robot sinks down gently',
-    push: { nudge: 4, max: 7 },     // the stance controller survives 8 N/kg in every direction
+    push: { nudge: 4, max: 7 },     // standing, it survives 8 N/kg in every direction
     signal: {
       title: 'Torso height',
       unit: 'cm',
       min: 0,
-      max: 40,
-      ticks: [0, 10, 20, 30, 40],
+      max: 50,
+      ticks: [0, 10, 20, 30, 40, 50],
       value: (s, m) => bodyZ('torso')(s, m) * 100,
       format: (v) => `${v.toFixed(1)} cm`,
     },
     camera: { position: [0.86, -1.18, 0.52], target: [0, 0, 0.19], follow: 'torso' },
+    motorBody: (i) => i + 2,        // world, torso, then hip, thigh, calf of each leg, as the motors
   },
   cartpole: {
     title: 'Cart-pole',
@@ -100,6 +103,29 @@ export const SCENES: Record<string, SceneMeta> = {
     camera: { position: [0.25, -3.9, 1.0], target: [0.15, 0, 0.4] },
   },
 };
+
+/** The Playground's model can be anything: for a robot that moves freely, the camera goes
+ *  along with it, and the chart shows how far it leans. */
+export function playMeta(model: Model): SceneMeta {
+  const meta = SCENES.playground;
+  if (model.nq === model.nv || model.bodies.length < 2) return meta;    // equal: no free or ball joints
+  return {
+    ...meta,
+    signal: {
+      title: 'Lean of the body, forward +',
+      unit: '°',
+      min: -45,
+      max: 45,
+      ticks: [-45, -30, -15, 0, 15, 30, 45],
+      value: (s) => {
+        const [w, x, y, z] = s.xquat.slice(4, 8);
+        return (Math.atan2(2 * (w * y - z * x), 1 - 2 * (x * x + y * y)) * 180) / Math.PI;
+      },
+      format: (v) => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(1)}°`,
+    },
+    camera: { position: [0.75, -1.35, 0.62], target: [0, 0, 0.14], follow: model.bodies[1].name },
+  };
+}
 
 export function metaFor(name: string): SceneMeta {
   return (

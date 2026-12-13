@@ -40,6 +40,8 @@
         <div class="banner" id="banner" role="status" aria-live="polite" hidden></div>
         <div class="dock" id="dock" role="toolbar" aria-label="Fault injection and controls"></div>
         <div class="tooltip dock-tip" id="dock-tip" hidden></div>
+        <div class="stress" id="stress" aria-label="Stress test" hidden></div>
+        <div class="drive" id="drive" aria-label="Drive the robot" hidden></div>
         <div class="drag-label" id="drag-label" hidden></div>
       </section>
 
@@ -50,12 +52,22 @@
               <button data-file="controller.lua" role="tab">controller.lua</button>
               <button data-file="model.xml" role="tab">model.xml</button>
             </div>
+            <button class="ghost-btn" id="build-toggle" aria-controls="builder" aria-expanded="true">Describe a robot</button>
             <select id="play-example" aria-label="Load an example"><option value="">Examples…</option></select>
             <span class="play-status" id="play-status" data-kind="idle" role="status" aria-live="polite"></span>
             <button class="ghost-btn" id="play-revert" title="Back to what QNX is running">Revert</button>
             <button class="run-btn" id="play-run" title="Save and run on QNX (Ctrl+Enter)">Run on QNX</button>
           </div>
-          <div class="play-editor"></div>
+          <div class="play-body">
+            <section class="builder" id="builder" aria-label="Describe a robot">
+              <div class="build-title"><h2>Describe a robot</h2><span class="build-tag">Preview</span></div>
+              <textarea id="build-text" rows="2" maxlength="300" placeholder="A six-legged robot that walks" aria-label="Describe the robot"></textarea>
+              <button class="run-btn" id="build-go">Build it</button>
+              <div class="build-log" id="build-log" role="log" aria-live="polite"></div>
+              <div class="build-note">Scripted preview: it picks from 5 prepared robots. No AI model is connected.</div>
+            </section>
+            <div class="play-editor"></div>
+          </div>
         </div>
         <div class="card chart-card">
           <div class="card-head">

@@ -1,11 +1,14 @@
 // mjrt viewer: everything here talks to mjweb, which reads and writes /dev/mujoco on QNX.
 // Copyright 2026 The mjrt authors. Licensed under the Apache License, Version 2.0.
 import './style.css';
-import { api, parseEventsText, type MjEvent, type Model, type State, type SystemInfo } from './api';
+import { api, parseEventsText, type Env, type MjEvent, type Model, type State, type SystemInfo } from './api';
 import { Histogram, Timeline, type Phase } from './charts';
 import { icon, type IconName } from './icons';
 import { PLAY_SCENE, Playground } from './playground';
-import { metaFor, type SceneMeta } from './scenes';
+import { Builder } from './builder';
+import { metaFor, playMeta, type SceneMeta } from './scenes';
+import { StressPanel, downBanner } from './stress';
+import { DrivePad } from './drive';
 import { View3D } from './view3d';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -39,8 +42,16 @@ const view = new View3D($<HTMLCanvasElement>('view'), $('stage'), $('drag-label'
 const timeline = new Timeline($<HTMLCanvasElement>('timeline'), $('timeline-tip'));
 const play = new Playground($('play-card'), {
   lastTick: () => (scene === PLAY_SCENE && last ? last.tick : 0),
-  reselect: () => select(PLAY_SCENE, true),
+  reselect: async () => {
+    if (scene === PLAY_SCENE) await select(PLAY_SCENE, true);    // not if the user has left meanwhile
+  },
 });
+new Builder($('builder'), play, () => void select('quadruped'));
+const stress = new StressPanel($('stress'), (line) => send(line));
+const drive = new DrivePad($('drive'), (line) => send(line));
+let stressOpen = false;                    // the panel is built for the open scene
+let fell: Env | null = null;               // the conditions at the moment the robot went down
+let broke: { held: number; at: number } | null = null;    // from mjrt's "breaking point" event
 const hist = new Histogram($<HTMLCanvasElement>('hist'), $('hist-tip'));
 $('btn-camera').innerHTML = icon('camera');
 $('btn-camera').addEventListener('click', () => view.resetCamera());
@@ -109,7 +120,7 @@ const DOCK: (DockItem | 'sep')[] = [
     tip: 'Reset the simulation to its start keyframe.' },
   { id: 'pause', icon: 'pause', label: 'Pause', key: 'Space', run: () => send(last?.paused ? 'resume' : 'pause'),
     tip: 'Pause or resume physics. Ticks keep running, so the controller stays in step.' },
-  { id: 'safe', icon: 'safe', label: 'Safe mode', key: 'S', run: () => send(last?.forced ? 'safe off' : 'safe on'),
+  { id: 'safe', icon: 'safe', label: 'Safe mode', key: 'M', run: () => send(last?.forced ? 'safe off' : 'safe on'),
     tip: 'Force mjrt’s safe action on, as an operator would before approaching the robot.' },
 ];
 const dockButtons = new Map<string, HTMLButtonElement>();
@@ -178,6 +189,11 @@ function classify(msg: string): { kind: Kind; mark?: string } {
   const f = /^command: fault (\w+)/.exec(msg);
   if (f) return { kind: 'fault', mark: f[1] === 'nan' ? 'NaN' : f[1] };
   if (msg.startsWith('push ')) return { kind: 'push', mark: 'push' };
+  if (msg.startsWith('breaking point')) return { kind: 'down' };
+  const down = /^DOWN: \D*([\d.]+ kg)?/.exec(msg);
+  if (down) return { kind: 'down', mark: down[1] ? `down at ${down[1]}` : 'down' };
+  if (msg.startsWith('UP:')) return { kind: 'ok', mark: 'up' };
+  if (/^motor \S+ (hot|nearly)/.test(msg)) return { kind: 'safe' };
   if (msg.startsWith('reset')) return { kind: 'info', mark: 'reset' };
   if (msg.startsWith('controller says')) return { kind: 'note' };
   return { kind: 'info' };
@@ -185,10 +201,14 @@ function classify(msg: string): { kind: Kind; mark?: string } {
 
 function appendEvent(e: MjEvent, live: boolean, kindOverride?: Kind) {
   const list = $('events');
+  const dragged = /^command: (load|wind|heat) [\d.]/.exec(e.msg)?.[0].slice(0, -1);
+  const newest = list.lastElementChild as HTMLElement | null;
+  if (live && dragged && newest?.dataset.dragged === dragged) newest.remove();   // one line per slider drag
   const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 24;
   const { kind, mark } = kindOverride ? { kind: kindOverride, mark: undefined } : classify(e.msg);
   const li = document.createElement('li');
   li.dataset.kind = kind;
+  if (dragged) li.dataset.dragged = dragged;
   if (live) li.className = 'fresh';
   const time = document.createElement('time');
   time.textContent = Number.isFinite(e.t) ? e.t.toFixed(3) : '';
@@ -246,6 +266,9 @@ function renderBanner(s: State, phase: Phase) {
   } else if (phase === 'paused') {
     kind = 'paused'; ic = 'pause'; title = 'Paused';
     detail = 'Physics is frozen. The tick keeps running, so the controller stays in step.';
+  } else if (s.env?.down) {
+    kind = 'down'; ic = 'down';
+    ({ title, detail } = downBanner(fell ?? s.env, broke));
   } else if (recovered && t < recovered.until) {
     kind = 'ok'; ic = 'ok'; title = recovered.title; detail = recovered.detail;
   }
@@ -299,18 +322,28 @@ function renderLoop(s: State) {
 function onState(s: State) {
   last = s;
   view.update(s);
+  if (model && !stressOpen) {
+    stressOpen = true;
+    stress.open(model, s);
+  }
+  stress.update(s);
+  drive.update(s);
+  if (!s.env?.down) broke = fell = null;
+  else fell ??= s.env;
   if (model) timeline.push(nowS(), meta.signal.value(s, model), phaseOf(s));
   for (const e of s.events) {
     if (e.seq > lastSeq) {
       appendEvent(e, true);
       lastSeq = e.seq;
+      const b = /^breaking point: held ([\d.]+) kg, down at ([\d.]+) kg/.exec(e.msg);
+      if (b && s.env?.down) broke = { held: Number(b[1]), at: Number(b[2]) };
       if (scene === PLAY_SCENE) play.onEvent(e.msg);
     }
   }
 }
 
 // ---------------------------------------------------------------------- /dev/mujoco terminal
-const FILES = ['bodies', 'qpos', 'qvel', 'ctrl', 'sensordata', 'stats', 'events', 'info'];
+const FILES = ['bodies', 'env', 'qpos', 'qvel', 'ctrl', 'sensordata', 'stats', 'events', 'info'];
 function buildTerm() {
   const seg = $('term-files');
   for (const f of FILES) {
@@ -368,6 +401,10 @@ async function select(name: string, force = false) {
   recovered = null;
   bannerKey = '';
   $('banner').hidden = true;
+  stress.close();
+  drive.close();
+  stressOpen = false;
+  broke = fell = null;
   $('events').replaceChildren();
   renderTabs();
   const isPlay = name === PLAY_SCENE;
@@ -377,6 +414,7 @@ async function select(name: string, force = false) {
 
   model = await api.model(name);
   if (name !== scene) return;               // the user switched again meanwhile
+  if (isPlay) meta = playMeta(model);
   view.load(model, meta);
   timeline.configure(meta.signal);
   $('scene-title').textContent = meta.title;
@@ -448,9 +486,15 @@ setInterval(() => last && renderLoop(last), 250);
 setInterval(pollTerm, 300);
 
 window.addEventListener('keydown', (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement).closest('input,textarea,select,.cm-editor')) return;
+  const at = e.target as HTMLElement;
+  if (e.ctrlKey || e.metaKey || e.altKey || at.closest('input:not([type="range"]),textarea,select,.cm-editor')) return;
+  if (at.matches('input') && !/^[a-z]$/i.test(e.key)) return;     // arrows and Space belong to a focused slider
+  if (drive.onKey(e)) {
+    e.preventDefault();
+    return;
+  }
   const k = e.key.toLowerCase();
-  const byKey: Record<string, string> = { k: 'kill', h: 'hang', n: 'nan', x: 'crash', e: 'escape', r: 'reset', ' ': 'pause', s: 'safe' };
+  const byKey: Record<string, string> = { k: 'kill', h: 'hang', n: 'nan', x: 'crash', e: 'escape', r: 'reset', ' ': 'pause', m: 'safe' };
   const id = byKey[k];
   if (id) {
     const item = DOCK.find((d) => d !== 'sep' && d.id === id) as DockItem | undefined;

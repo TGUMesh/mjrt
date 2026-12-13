@@ -34,7 +34,8 @@ import mujoco
 import numpy as np
 
 from mjrt_ref import cartpole as cp
-from mjrt_ref.quadruped import QuadrupedController
+from mjrt_ref import env as stress
+from mjrt_ref import quadruped as quad
 
 ROOT = Path(__file__).resolve().parents[1]
 HIST_EDGES = (5, 10, 20, 50, 100, 200, 500, 1000)
@@ -114,17 +115,25 @@ def model_json(m: mujoco.MjModel) -> bytes:
 class QuadrupedProc:
     """Stands in for controllers/ctl_quadruped.c."""
     exe = "ctl_quadruped"
+    drives = True                         # it follows walk, jump, sit... (MJRT_REQ_DRIVES)
 
     def __init__(self, m: mujoco.MjModel) -> None:
-        self.ctl = QuadrupedController(m)
-        self.epoch = None
-        self.note = f"ctl_quadruped up: model-based stance control (MuJoCo {mujoco.mj_versionString()} inside the controller)"
+        self.ctl = quad.QuadrupedController(m)
+        self.epoch = self.safe_from = None
+        self.note = f"ctl_quadruped up: model-based control (MuJoCo {mujoco.mj_versionString()} inside the controller)"
 
     def command(self, sc: "Scene") -> np.ndarray:
-        if sc.epoch != self.epoch or sc.safe_active:
+        t = float(sc.d.time)
+        self.safe_from = None if not sc.safe_active else t if self.safe_from is None else self.safe_from
+        if sc.epoch != self.epoch or (self.safe_from is not None and (
+                self.ctl.mode == quad.M_STAND or t - self.safe_from > 0.02)):
             self.epoch = sc.epoch
             self.ctl.restart()
-        return self.ctl(sc.d.time, sc.d.qpos.copy(), sc.d.qvel.copy())
+        u = self.ctl(sc.d.time, sc.d.qpos.copy(), sc.d.qvel.copy(), sc.drive.v, sc.drive.take_action())
+        if self.ctl.notes:
+            self.note = self.ctl.notes[-1]
+            self.ctl.notes.clear()
+        return u
 
 
 class PolicyProc:
@@ -145,8 +154,67 @@ class PolicyProc:
         return np.array([self.u])
 
 
+class Drive:
+    """mjrt/drive.c: what the operator asks the robot to do."""
+    LIMITS = quad.VMAX
+    GETTING_UP = 3.0
+    UNKNOWN, QUIET = -1, -2
+
+    def __init__(self) -> None:
+        self.clear()
+
+    def clear(self) -> None:
+        self.v, self.left, self.low, self.action = [0.0, 0.0, 0.0], 0.0, 0.0, 0
+
+    def take_action(self) -> int:
+        action, self.action = self.action, 0
+        return action
+
+    def command(self, proc, verb: str, args: list[str]) -> int:
+        """An HTTP status, or UNKNOWN or QUIET."""
+        action = quad.ACTIONS.get(verb, 0)
+        if not action and verb not in ("walk", "stop"):
+            return self.UNKNOWN
+        if proc is None:
+            return 409
+        if not getattr(proc, "drives", False):
+            return 501
+        if verb == "walk":
+            try:
+                x = [float(a) for a in args]
+            except ValueError:
+                return 400
+            v = (x[:3] + [0.0] * 3)[:3]
+            if not 1 <= len(x) <= 4 or not all(abs(a) <= lim for a, lim in zip(v, self.LIMITS)):
+                return 400
+            if len(x) == 4 and not 0.05 <= x[3] <= 3600.0:
+                return 400
+            same, self.v = v == self.v, v
+            self.left = x[3] if len(x) == 4 else math.inf
+            if self.low == math.inf:
+                self.low = self.GETTING_UP
+            return self.QUIET if same else 204
+        if args:
+            return 400
+        if verb != "jump":                        # a jump keeps the speed: it leaps
+            self.v, self.left = [0.0, 0.0, 0.0], 0.0
+        if action:
+            self.action = action
+            self.low = math.inf if verb in ("sit", "lie", "wave") else self.GETTING_UP
+        return 204
+
+    def tick(self, dt: float) -> None:
+        if self.left > 0.0:
+            self.left -= dt
+            if self.left <= 0.0:
+                self.v, self.left = [0.0, 0.0, 0.0], 0.0
+        if self.low > 0.0:
+            self.low -= dt
+
+
 class Scene:
-    def __init__(self, name: str, xml: Path, key: str, safe_gain: float, make_proc) -> None:
+    def __init__(self, name: str, xml: Path, key: str, safe_gain: float, make_proc,
+                 payload: str | None = None, min_z: float = 0.0) -> None:
         self.name = name
         self.path = xml
         self.m = mujoco.MjModel.from_xml_path(str(xml))
@@ -160,6 +228,9 @@ class Scene:
         self.events = Events()
         self.lock = threading.Lock()
         self.model_json = model_json(self.m)
+        self.env = stress.Env(self.m, payload, min_z, self.event)
+
+        self.drive = Drive()
 
         self.tick_n = 0
         self.epoch = 0
@@ -221,6 +292,7 @@ class Scene:
     # -------------------------------------------------------------- the controller process
     def connect(self) -> None:
         self.proc = self.make_proc()
+        self.drive.clear()
         self.pid = self.next_pid
         self.next_pid += 7
         self.connects += 1
@@ -235,6 +307,7 @@ class Scene:
     def disconnect(self) -> None:
         self.event(f"controller disconnected: pid {self.pid}")
         self.proc = None
+        self.drive.clear()
         self.pid = 0
         self.respawn_at = time.monotonic() + SLM_RESPAWN_S + SETTLE_S
 
@@ -257,6 +330,8 @@ class Scene:
                 key = self.reset_key if self.reset_key >= 0 else self.init_key
                 self.reset_to(key)
                 self.pushes.clear()
+                self.env.on_reset()
+                self.drive.clear()
                 self.epoch += 1
                 self.reset_pending, self.reset_key = False, -1
                 self.event(f"reset (epoch {self.epoch})" + (f" to keyframe {m.key(key).name}" if key >= 0 else ""))
@@ -322,18 +397,21 @@ class Scene:
                 self.event(f"watchdog: controller pid {self.pid} silent for {WATCHDOG_MS} ms, sending SIGKILL")
                 self.disconnect()
 
+            cmd, dt = d.ctrl.copy(), m.opt.timestep
             for p in self.pushes:
-                body, fx, fy, fz, left = p
-                d.xfrc_applied[body, :3] = (fx, fy, fz) if left > 0 else (0, 0, 0)
-                p[4] = left - 1
-            for p in [p for p in self.pushes if p[4] < 0]:
-                d.xfrc_applied[p[0], :3] = 0
-            self.pushes = [p for p in self.pushes if p[4] >= 0]
-
+                d.xfrc_applied[p[0], :3] += p[1:4]
+                p[4] -= 1
+            self.pushes = [p for p in self.pushes if p[4] > 0]
             if not self.paused:
+                self.env.limit_motors(d, dt)
+                d.xfrc_applied[self.env.wind_body, :3] += self.env.wind_force(d, dt)
                 mujoco.mj_step(m, d)
+                self.drive.tick(dt)
+                self.env.after_step(d, dt, self.safe_active or self.drive.low > 0.0)
+            d.xfrc_applied[:] = 0
             self.tick_n += 1
             self.publish()
+            d.ctrl[:] = cmd
 
             # timing of this (Python) loop, kept only so the viewer has numbers to draw
             us = (time.perf_counter() - start) * 1e6
@@ -406,8 +484,14 @@ class Scene:
                 elif a != "clear":
                     return 400
             else:
-                return 400
-        self.event(f"command: {verb}{' ' + arg if arg else ''}")
+                code = self.drive.command(self.proc, verb, words[1:5])
+                if code == Drive.QUIET:
+                    return 204
+                if code == Drive.UNKNOWN:
+                    code = self.env.command(verb, words[1:5])
+                if code != 204:
+                    return code
+        self.event(" ".join(["command:", verb, *words[1:5]]))
         return 204
 
     def push(self, body_name: str, text: str) -> int:
@@ -441,7 +525,8 @@ class Scene:
             s, st = self.snap, dict(self.st)
             hist = list(self.st["hist"])
             ctl = {"connected": int(self.proc is not None), "pid": self.pid, "restarts": self.restarts,
-                   "missed": self.ctl_missed}
+                   "missed": self.ctl_missed, "drives": int(getattr(self.proc, "drives", False))}
+            env = self.env.state()
             safe, forced, paused, epoch = int(self.safe_active), int(self.force_safe), int(self.paused), self.epoch
         n = st["ticks"]
         doc = {
@@ -453,7 +538,7 @@ class Scene:
                       "step_us": [round(st["min"], 1), round(st["sum"] / n, 1) if n else 0.0, round(st["max"], 1)],
                       "jitter_us_max": round(st["jitter_max"], 1), "hist": hist},
             "xpos": r(s["xpos"].ravel(), 4), "xquat": r(s["xquat"].ravel(), 5), "qpos": r(s["qpos"], 4),
-            "ctrl": r(s["ctrl"], 3), "sensor": r(s["sensor"], 3),
+            "ctrl": r(s["ctrl"], 3), "sensor": r(s["sensor"], 3), "env": env,
             "events": [{"seq": q, "t": round(t, 3), "msg": msg} for q, t, _, msg in self.events.recent(8)],
         }
         return (json.dumps(doc, separators=(",", ":")) + "\n").encode()
@@ -496,6 +581,9 @@ class Scene:
         if which == "bodies":
             return "".join(f"{b:2d} {self.m.body(b).name:<14} {s['xpos'][b][0]:8.4f} {s['xpos'][b][1]:8.4f} "
                            f"{s['xpos'][b][2]:8.4f}\n" for b in range(1, self.m.nbody)).encode()
+        if which == "env":
+            with self.lock:
+                return self.env.text().encode()
         if which == "ctl":
             return (f"controller {'connected' if self.proc else 'absent'}, pid {self.pid}, "
                     f"restarts {self.restarts}\n").encode()
@@ -678,8 +766,11 @@ def main() -> None:
     WEB_ROOT = args.web if args.web.is_dir() else None
 
     params = np.array(json.loads(args.policy.read_text())["params"])
-    SCENES["quadruped"] = Scene("quadruped", ROOT / "models" / "quadruped.xml", "lie", 4.0,
-                                lambda: QuadrupedProc(SCENES["quadruped"].m))
+    # the controller has its own copy of the model, so it does not know about a load
+    quadruped = ROOT / "models" / "quadruped.xml"
+    SCENES["quadruped"] = Scene("quadruped", quadruped, "lie", 4.0,
+                                lambda: QuadrupedProc(mujoco.MjModel.from_xml_path(str(quadruped))),
+                                payload="torso", min_z=0.27)
     SCENES["cartpole"] = Scene("cartpole", ROOT / "models" / "cartpole.xml", "down", 5.0,
                                lambda: PolicyProc(params))
     for sc in SCENES.values():

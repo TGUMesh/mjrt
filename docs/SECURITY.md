@@ -73,7 +73,9 @@ the target, so it gets its own rules on top of the five layers.
 (`PUT /api/play/model.xml` and `PUT /api/play/controller.lua`) only from a peer at `127.0.0.1`
 (`from_loopback()` in [`mjweb/mjweb.c`](../mjweb/mjweb.c), with `getpeername()`). The SSH tunnel
 arrives from there, so uploading takes an SSH login to the target, which already means root. From
-any other address mjweb answers 403, and the view stays read-only. Only those two names exist (any
+any other address mjweb answers 403. (Commands, faults, pushes and the stress test are not uploads:
+mjweb passes those on from any address that can reach port 8080, so keep the port on a trusted
+network.) Only those two names exist (any
 other gets 404), each at most 32 KB (larger gets 413). mjweb writes them as `qnxuser` into
 `/data/mjrt/play`, to a temporary file and then a rename, so a reader never sees half a file.
 Checked on QNX in QEMU on December 12, 2026: a PUT to the VM's network address got 403, an unknown

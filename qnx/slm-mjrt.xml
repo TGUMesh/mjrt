@@ -28,7 +28,7 @@
   <!-- physics: quadruped starts lying down, falls back to joint damping -->
   <SLM:component name="mjrt-quadruped">
     <SLM:command>/data/mjrt/bin/mjrt</SLM:command>
-    <SLM:args>-m /data/mjrt/models/quadruped.xml -n quadruped -k lie -s damp:4 -M 3 -W 250 -p 40 -c 1</SLM:args>
+    <SLM:args>-m /data/mjrt/models/quadruped.xml -n quadruped -k lie -s damp:4 -M 3 -W 250 -p 40 -c 1 -B torso:0.27</SLM:args>
     <SLM:envvar>LD_LIBRARY_PATH=/data/mjrt/lib</SLM:envvar>
     <SLM:stderr iomode="a">/data/mjrt/log/mjrt-quadruped.log</SLM:stderr>
     <SLM:waitfor wait="pathname" polltime="100:20000">/dev/mujoco/quadruped</SLM:waitfor>

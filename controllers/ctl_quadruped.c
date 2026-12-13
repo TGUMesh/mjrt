@@ -1,16 +1,28 @@
 /*
- * ctl_quadruped: model-based stance controller for models/quadruped.xml.
+ * ctl_quadruped: model-based controller for models/quadruped.xml: stand, walk, jump, sit.
  * Copyright 2026 The mjrt authors. Licensed under the Apache License, Version 2.0.
  *
- * This process links MuJoCo itself: it keeps its own internal copy of the
- * robot model and, every tick, evaluates the robot's dynamics at the measured
- * state to compute feedforward torques:
+ * This process links MuJoCo itself: it keeps its own internal copy of the robot model and,
+ * every tick, evaluates the robot's dynamics at the measured state. Five modes:
  *
- *     tau_ff = qfrc_bias (gravity + Coriolis)  -  sum_stance_feet  J_foot^T * f_foot
+ *   stand  the stance controller: feedforward torques
  *
- * where f_foot is each stance foot's share of the robot's weight. A PD term
- * tracks a posture ramped from wherever the robot is to the standing pose, so
- * the robot stands up smoothly after start-up, resets and safe stops.
+ *              tau_ff = qfrc_bias (gravity + Coriolis)  -  sum_stance_feet  J_foot^T * f_foot
+ *
+ *          where f_foot is each stance foot's share of the robot's weight, plus a PD term that
+ *          tracks a posture ramped from wherever the robot is to the standing pose, so it stands
+ *          up smoothly after start-up, resets and safe stops. Without drive commands the
+ *          controller never leaves this mode.
+ *   walk   a trot: diagonal leg pairs take turns. The feet on the floor produce the force and
+ *          the moment that keep the body level, at height and at the commanded speed (least
+ *          squares over the feet, then J^T f). The feet in the air swing to where the next
+ *          step has to land.
+ *   jump   crouch, push off, tuck the legs, stretch them out again, land, and walk on.
+ *   pose   sit, lie, or wave a front paw: PD to a fixed posture plus the stand feedforward.
+ *   blend  a short crossfade from the last step of a walk back to stand.
+ *
+ * The commands come with the state (rep.drive, rep.action; mjrt/drive.c). Nothing here looks
+ * at more than the robot's own state: not the load on its back, the wind or the floor.
  * Mirrors host/mjrt_ref/quadruped.py.
  */
 #include <errno.h>
@@ -23,6 +35,7 @@
 
 #include "ctl_common.h"
 
+#define PI 3.14159265358979323846
 #define NJ 12
 static const double STAND[NJ] = {0, 0.8, -1.6, 0, 0.8, -1.6, 0, 0.8, -1.6, 0, 0.8, -1.6};
 static const double KP[3] = {60.0, 70.0, 80.0};
@@ -31,10 +44,549 @@ static const char *FEET[4] = {"FL_foot", "FR_foot", "RL_foot", "RR_foot"};
 #define STANDUP_SECONDS 1.5
 #define STANCE_HEIGHT   0.04
 
+/* postures: front left, front right, rear left, rear right; abduction, hip pitch, knee */
+static const double SIT[NJ] = {0, 0.45, -1.2, 0, 0.45, -1.2, 0, 1.75, -2.6, 0, 1.75, -2.6};
+static const double LIE[NJ] = {0, 1.3, -2.65, 0, 1.3, -2.65, 0, 1.3, -2.65, 0, 1.3, -2.65};
+static const double WAVE[NJ] = {-0.12, 0.45, -1.2, 0, -0.75, -1.3, 0, 1.75, -2.6, 0, 1.75, -2.6};
+#define POSE_SECONDS 1.2
+#define WAVE_SECONDS 4.0
+
+/* walking */
+static const double HIP[4][2] = {{0.19, 0.135}, {0.19, -0.135}, {-0.19, 0.135}, {-0.19, -0.135}};  /* a foot's place */
+static const double PHASE[4] = {0.0, 0.5, 0.5, 0.0};    /* FL+RR, then FR+RL */
+#define PERIOD 0.40             /* one gait cycle (s) */
+#define DUTY   0.55             /* share of it a foot is on the floor */
+#define HEIGHT 0.30             /* body height (m) */
+#define LIFT   0.07             /* foot clearance (m) */
+#define FOOT_R 0.022
+static const double ACCEL[3] = {1.5, 1.5, 6.0};         /* how fast the commanded speed may change, */
+#define BRAKE  2.0                                      /* and how much faster it may drop to zero */
+static const double VMAX[3] = {MJRT_DRIVE_VX, MJRT_DRIVE_VY, MJRT_DRIVE_TURN};
+#define K_V    6.0              /* speed error -> acceleration, and its integral */
+#define KI_V   4.0
+#define K_Z    150.0
+#define D_Z    18.0
+#define KI_Z   200.0
+#define K_TILT 150.0            /* N m per rad, N m s per rad */
+#define D_TILT 9.0
+#define K_YAW  60.0
+#define D_YAW  5.0
+#define K_FOOT 500.0            /* a swinging foot: N per m, N s per m */
+#define D_FOOT 18.0
+#define K_STEP 0.12             /* step further by this much per m/s of speed error (s) */
+#define MU     0.7              /* friction the feet rely on */
+#define F_MAX  250.0            /* most force per foot (N) */
+static const double REG[6] = {0.02, 0.02, 0.002, 0.0005, 0.0005, 0.0005};   /* least squares: force, moment */
+#define STOP_CYCLES   2         /* steps in place before standing still */
+#define BLEND_SECONDS 0.3
+
+/* jumping */
+#define CROUCH_SECONDS 0.30
+#define CROUCH_Z    0.19
+#define TAKEOFF_Z   0.34
+#define JUMP_HEIGHT 0.25        /* how far the body rises after take-off (m) */
+#define K_SPIN      60.0        /* push-off: N m per N m s of the whole robot's angular momentum */
+#define TUCK        0.17        /* leg length in the air, and before landing (m) */
+#define REACH       0.27
+#define LAND_SECONDS 0.16
+#define ACTION_PATIENCE 2.0     /* an action that cannot start within this time is dropped (s) */
+
+#define SAFE_BLIP 0.02          /* a safe action shorter than this does not stop a walk (s) */
+
+enum { M_STAND, M_WALK, M_JUMP, M_POSE };
+enum { J_CROUCH, J_PUSH, J_FLY, J_LAND };
+
+/* the controller's own internal model of the robot */
+static mjModel *m;
+static mjData  *d;
+static int      nv, foot_site[4];
+static double   mass, gravity, *jacp;
+
+static mjrt_client_t c;
+
+/* the measured state, and what follows from it; new every tick */
+static double now, dt;
+static const double *q, *dq, *pos, *vel, *rot;      /* joints, body position and velocity, rotation matrix */
+static double foot[4][3], omega[3], yaw, cy, sy, up;
+static double cmd[3], vd[2], yaw_err;
+
+/* what the controller remembers */
+static int      mode, part, pose, still, swing[4], told_fallen;
+static uint32_t want;                               /* enum mjrt_action that has not started yet */
+static double   want_t, t0, q0[NJ], blend_t, part_t;
+static double   phase, v_ref[3], yaw_ref, iv[2], iz, lift_at[4][3], z0, top;
+
+static double clamp(double v, double lo, double hi)
+{
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
 static double smoothstep(double s)
 {
-    s = s < 0 ? 0 : (s > 1 ? 1 : s);
+    s = clamp(s, 0.0, 1.0);
     return s * s * (3.0 - 2.0 * s);
+}
+
+/* tau -= J_foot^T f: the joint torques with which foot k pushes on the floor with -f */
+static void add_foot(double *tau, int k, const double *f, double sign)
+{
+    mj_jacSite(m, d, jacp, NULL, foot_site[k]);
+    for (int j = 0; j < NJ; j++) {
+        double s = 0.0;
+        for (int i = 0; i < 3; i++) {
+            s += jacp[i * nv + 6 + j] * f[i];
+        }
+        tau[j] += sign * s;
+    }
+}
+
+/* ------------------------------------------------------------------ what to do */
+
+static void to_stand(void)
+{
+    mode = M_STAND;
+    t0 = now;
+    memcpy(q0, q, sizeof q0);
+    blend_t = -1.0;
+}
+
+static void restart(void)
+{
+    to_stand();
+    want = MJRT_ACT_NONE;
+    told_fallen = 0;
+}
+
+static void start_walk(void)
+{
+    mode = M_WALK;
+    blend_t = -1.0;
+    phase = 0.0;
+    still = 0;
+    memset(v_ref, 0, sizeof v_ref);
+    yaw_ref = yaw;
+    iv[0] = iv[1] = iz = 0.0;
+    memset(swing, 0, sizeof swing);
+}
+
+static void start_jump(void)
+{
+    want = MJRT_ACT_NONE;
+    mode = M_JUMP;
+    part = J_CROUCH;
+    part_t = now;
+    z0 = top = pos[2];
+    memset(v_ref, 0, sizeof v_ref);
+    iv[0] = iv[1] = iz = 0.0;
+}
+
+static void start_pose(void)
+{
+    mode = M_POSE;
+    pose = (int)want;
+    ctl_note(&c, "%s", want == MJRT_ACT_SIT ? "sitting down" : want == MJRT_ACT_LIE ? "lying down" : "waving a paw");
+    want = MJRT_ACT_NONE;
+    blend_t = -1.0;
+    t0 = now;
+    memcpy(q0, q, sizeof q0);
+}
+
+static int wants_pose(void)
+{
+    return want == MJRT_ACT_SIT || want == MJRT_ACT_LIE || want == MJRT_ACT_WAVE;
+}
+
+static void decide(const double *drive, uint32_t action)
+{
+    int moving = 0;
+    for (int k = 0; k < 3; k++) {
+        cmd[k] = clamp(drive[k], -VMAX[k], VMAX[k]);
+        moving |= cmd[k] != 0.0;
+    }
+    if (action != MJRT_ACT_NONE) {
+        want = action;
+        want_t = now;
+    } else if (want != MJRT_ACT_NONE && now - want_t > ACTION_PATIENCE) {
+        want = MJRT_ACT_NONE;
+    }
+
+    if (mode != M_STAND && (up < 0.5 || (mode == M_WALK && pos[2] < 0.15))) {
+        to_stand();                                 /* it fell: back to the stand ramp */
+        want = MJRT_ACT_NONE;
+    }
+    if (mode == M_STAND) {
+        int fallen = up < 0.8;
+        if (fallen && (moving || want != MJRT_ACT_NONE) && !told_fallen) {
+            told_fallen = 1;
+            ctl_note(&c, "I have fallen over: reset me first");
+        }
+        if (fallen) {
+            want = MJRT_ACT_NONE;
+            return;
+        }
+        told_fallen = 0;
+        if (now - t0 < STANDUP_SECONDS || pos[2] < 0.2) {
+            return;                                 /* still getting up */
+        }
+        if (want == MJRT_ACT_JUMP) {
+            start_walk();                           /* yaw and speed references */
+            start_jump();
+        } else if (wants_pose()) {
+            start_pose();
+        } else if (moving) {
+            start_walk();
+            ctl_note(&c, "walking");
+        }
+        if (want == MJRT_ACT_STAND) {
+            want = MJRT_ACT_NONE;
+        }
+    } else if (mode == M_WALK) {
+        if (fmod(phase, 0.5) >= DUTY - 0.5) {
+            return;                                 /* a pair of feet is in the air */
+        }
+        if (want == MJRT_ACT_JUMP && still >= 1) {
+            start_jump();
+            return;
+        }
+        if ((!moving || wants_pose() || want == MJRT_ACT_STAND) && still >= STOP_CYCLES) {
+            to_stand();
+            t0 = now - STANDUP_SECONDS;             /* it is standing already */
+            blend_t = now;
+            ctl_note(&c, "standing");
+        }
+    } else if (mode == M_POSE) {
+        if (wants_pose()) {
+            start_pose();
+        } else if (moving || want == MJRT_ACT_STAND || want == MJRT_ACT_JUMP) {
+            to_stand();                             /* get up first */
+            want_t = now;
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ stand and poses */
+
+/* Feedforward: gravity and Coriolis, with the weight shared by the feet on the floor. */
+static void support(double *ff)
+{
+    int stance[4], n = 0;
+    for (int j = 0; j < NJ; j++) {
+        ff[j] = d->qfrc_bias[6 + j];
+    }
+    for (int k = 0; k < 4; k++) {
+        stance[k] = foot[k][2] < STANCE_HEIGHT;
+        n += stance[k];
+    }
+    for (int k = 0; n && k < 4; k++) {
+        if (stance[k]) {
+            double f[3] = {0.0, 0.0, mass * gravity / n};
+            add_foot(ff, k, f, -1.0);
+        }
+    }
+}
+
+static void stand(double *tau)
+{
+    double ff[NJ], s = smoothstep((now - t0) / STANDUP_SECONDS);
+    support(ff);
+    for (int j = 0; j < NJ; j++) {
+        double q_des = (1.0 - s) * q0[j] + s * STAND[j];
+        tau[j] = KP[j % 3] * (q_des - q[j]) - KD[j % 3] * dq[j] + s * ff[j];
+    }
+}
+
+static void hold_pose(double *tau)
+{
+    double ff[NJ], goal[NJ], s = smoothstep((now - t0) / POSE_SECONDS);
+    memcpy(goal, pose == MJRT_ACT_LIE ? LIE : SIT, sizeof goal);
+    if (pose == MJRT_ACT_WAVE) {                    /* sit, then lift the front right paw and wave it */
+        double after = now - t0 - POSE_SECONDS;
+        double k = smoothstep(after / 0.6) * smoothstep((WAVE_SECONDS - after) / 0.6);
+        for (int j = 0; j < NJ; j++) {
+            double w = WAVE[j] + (j == 5 ? 0.45 * sin(2.0 * PI * 1.6 * after) : 0.0);
+            goal[j] = SIT[j] + k * (w - SIT[j]);
+        }
+    }
+    support(ff);
+    for (int j = 0; j < NJ; j++) {
+        double q_des = (1.0 - s) * q0[j] + s * goal[j];
+        /* in the pose, the PD term carries what is left */
+        tau[j] = KP[j % 3] * (q_des - q[j]) - KD[j % 3] * dq[j] + (1.0 - s) * ff[j];
+    }
+}
+
+/* ------------------------------------------------------------------ walk */
+
+/* Ease the speed reference towards the command; integrate the heading. */
+static void reference(void)
+{
+    for (int k = 0; k < 3; k++) {
+        double most = ACCEL[k] * dt * (cmd[k] == 0.0 ? BRAKE : 1.0);
+        v_ref[k] += clamp(cmd[k] - v_ref[k], -most, most);
+    }
+    yaw_ref += v_ref[2] * dt;
+    double e = yaw_ref - yaw;
+    yaw_err = clamp(e - 2.0 * PI * floor((e + PI) / (2.0 * PI)), -0.3, 0.3);
+    yaw_ref = yaw + yaw_err;
+    vd[0] = cy * v_ref[0] - sy * v_ref[1];
+    vd[1] = sy * v_ref[0] + cy * v_ref[1];
+}
+
+/* Torques with which the stance feet hold the body level and at speed. az is the vertical
+ * acceleration wanted (m/s^2, without gravity), take_off the horizontal one of a jump or NULL. */
+static void balance(double *tau, const int *stance, double az, const double *take_off)
+{
+    double ex = vd[0] - vel[0], ey = vd[1] - vel[1];
+    iv[0] = clamp(iv[0] + KI_V * (cy * ex + sy * ey) * dt, -2.0, 2.0);
+    iv[1] = clamp(iv[1] + KI_V * (-sy * ex + cy * ey) * dt, -2.0, 2.0);
+    double b[6] = {
+        mass * (K_V * ex + cy * iv[0] - sy * iv[1]),
+        mass * (K_V * ey + sy * iv[0] + cy * iv[1]),
+        mass * (gravity + az),
+        K_TILT * rot[5] - D_TILT * omega[0],
+        -K_TILT * rot[2] - D_TILT * omega[1],
+        K_YAW * yaw_err - D_YAW * (omega[2] - v_ref[2]),
+    };
+    if (take_off) {
+        /* what spins at take-off keeps spinning in the air, the legs' share included */
+        mj_subtreeVel(m, d);
+        const double *spin = d->subtree_angmom + 3;
+        b[0] = mass * take_off[0];
+        b[1] = mass * take_off[1];
+        b[3] = 0.4 * K_TILT * rot[5] - K_SPIN * spin[0];
+        b[4] = -0.4 * K_TILT * rot[2] - K_SPIN * spin[1];
+    }
+
+    /* f = B^T (B B^T + reg)^-1 b, with B the map from the feet's forces to force and moment */
+    double A[36] = {0}, B[4][18], lambda[6];
+    for (int i = 0; i < 6; i++) {
+        A[7 * i] = REG[i];
+    }
+    for (int k = 0; k < 4; k++) {
+        if (!stance[k]) {
+            continue;
+        }
+        double x = foot[k][0] - d->subtree_com[3], y = foot[k][1] - d->subtree_com[4];
+        double z = foot[k][2] - d->subtree_com[5];
+        const double bk[18] = {1, 0, 0,  0, 1, 0,  0, 0, 1,  0, -z, y,  z, 0, -x,  -y, x, 0};
+        memcpy(B[k], bk, sizeof bk);
+        for (int i = 0; i < 6; i++) {
+            for (int j = 0; j < 6; j++) {
+                for (int l = 0; l < 3; l++) {
+                    A[6 * i + j] += B[k][3 * i + l] * B[k][3 * j + l];
+                }
+            }
+        }
+    }
+    mju_cholFactor(A, 6, 0.0);
+    mju_cholSolve(lambda, A, b, 6);
+
+    for (int j = 0; j < NJ; j++) {
+        tau[j] = d->qfrc_bias[6 + j];
+    }
+    for (int k = 0; k < 4; k++) {
+        if (!stance[k]) {
+            continue;
+        }
+        double f[3] = {0.0, 0.0, 0.0};
+        for (int i = 0; i < 6; i++) {
+            for (int l = 0; l < 3; l++) {
+                f[l] += B[k][3 * i + l] * lambda[i];
+            }
+        }
+        f[2] = clamp(f[2], 0.0, F_MAX);
+        double h = hypot(f[0], f[1]), most = MU * f[2];
+        if (h > most) {
+            f[0] *= most / h;
+            f[1] *= most / h;
+        }
+        add_foot(tau, k, f, -1.0);
+    }
+}
+
+static double height(double goal)
+{
+    double e = goal - pos[2];
+    iz = clamp(iz + KI_Z * e * dt, -3.0, 12.0);     /* it learns the load it carries */
+    return K_Z * e - D_Z * vel[2] + iz;
+}
+
+/* Joint torques that pull foot k to a point in the world, moving at a given speed. */
+static void pull_foot(double *tau, int k, const double *goal, const double *speed, double gain)
+{
+    double f[3];
+    mj_jacSite(m, d, jacp, NULL, foot_site[k]);
+    for (int i = 0; i < 3; i++) {
+        double v = mju_dot(jacp + i * nv, d->qvel, nv);
+        f[i] = gain * (K_FOOT * (goal[i] - foot[k][i]) + D_FOOT * (speed[i] - v));
+    }
+    add_foot(tau, k, f, 1.0);
+}
+
+static void walk(double *tau)
+{
+    if (want != MJRT_ACT_NONE) {
+        memset(cmd, 0, sizeof cmd);                 /* stop first */
+        want_t = now;
+    }
+    reference();
+    double before = phase;
+    phase = fmod(phase + dt / PERIOD, 1.0);
+    if (phase < before) {
+        still = v_ref[0] == 0.0 && v_ref[1] == 0.0 && v_ref[2] == 0.0 ? still + 1 : 0;
+    }
+    double leg[4];
+    int stance[4];
+    for (int k = 0; k < 4; k++) {
+        leg[k] = fmod(phase + PHASE[k], 1.0);
+        stance[k] = leg[k] < DUTY;
+    }
+    balance(tau, stance, height(HEIGHT), NULL);
+
+    const double t_st = PERIOD * DUTY, t_sw = PERIOD * (1.0 - DUTY);
+    for (int k = 0; k < 4; k++) {
+        if (stance[k]) {
+            swing[k] = 0;
+            continue;
+        }
+        if (!swing[k]) {
+            swing[k] = 1;
+            memcpy(lift_at[k], foot[k], sizeof lift_at[k]);
+        }
+        double u = (leg[k] - DUTY) / (1.0 - DUTY);
+        /* where to step: under the hip, half a stance ahead, further if it is too fast */
+        double nx = cy * HIP[k][0] - sy * HIP[k][1], ny = sy * HIP[k][0] + cy * HIP[k][1];
+        double tx = pos[0] + nx + 0.5 * t_st * (vel[0] - v_ref[2] * ny) + K_STEP * (vel[0] - vd[0]);
+        double ty = pos[1] + ny + 0.5 * t_st * (vel[1] + v_ref[2] * nx) + K_STEP * (vel[1] - vd[1]);
+        double g = smoothstep(u), dg = 6.0 * u * (1.0 - u) / t_sw;
+        double x0 = lift_at[k][0], y0 = lift_at[k][1];
+        double goal[3] = {x0 + g * (tx - x0), y0 + g * (ty - y0), FOOT_R + LIFT * sin(PI * u) - 0.005 * u};
+        double speed[3] = {dg * (tx - x0), dg * (ty - y0), LIFT * PI / t_sw * cos(PI * u)};
+        pull_foot(tau, k, goal, speed, 1.0);
+    }
+}
+
+/* ------------------------------------------------------------------ jump */
+
+static void jump(double *tau)
+{
+    static const int all[4] = {1, 1, 1, 1};
+    const double z = pos[2], vz = vel[2], v0 = sqrt(2.0 * gravity * JUMP_HEIGHT);
+    double leap[3], s = now - part_t;
+
+    memcpy(leap, cmd, sizeof leap);                 /* where to: the speed to take off with */
+    if (part != J_LAND) {
+        memset(cmd, 0, sizeof cmd);
+    }
+    reference();
+    if (part == J_CROUCH) {
+        if (s < CROUCH_SECONDS) {
+            double goal = z0 + (CROUCH_Z - z0) * smoothstep(s / (0.8 * CROUCH_SECONDS));
+            balance(tau, all, K_Z * (goal - z) - D_Z * vz, NULL);
+            return;
+        }
+        part = J_PUSH;
+        part_t = now;
+        z0 = z;
+    }
+    if (part == J_PUSH) {
+        if (z < TAKEOFF_Z && now - part_t < 0.3) {
+            /* constant acceleration to the take-off speed over what is left of the stroke */
+            double rise = fmax(vz, 0.0);
+            double az = (v0 * v0 - rise * rise) / (2.0 * fmax(TAKEOFF_Z - z, 0.02));
+            double left = fmax(2.0 * (TAKEOFF_Z - z) / (v0 + rise), 0.02);      /* time to take-off */
+            double a[2] = {(cy * leap[0] - sy * leap[1] - vel[0]) / left,
+                           (sy * leap[0] + cy * leap[1] - vel[1]) / left};
+            balance(tau, all, clamp(az, 0.0, 40.0), a);
+            return;
+        }
+        part = J_FLY;
+        part_t = now;
+        top = z;
+    }
+    if (part == J_FLY) {
+        double low = fmin(fmin(foot[0][2], foot[1][2]), fmin(foot[2][2], foot[3][2]));
+        top = fmax(top, z);
+        if (!(vz < 0.0 && low < FOOT_R + 0.008) && now - part_t < 1.0) {
+            double length = vz > -0.4 * v0 ? TUCK : REACH;
+            for (int j = 0; j < NJ; j++) {
+                tau[j] = d->qfrc_bias[6 + j];
+            }
+            for (int k = 0; k < 4; k++) {
+                double goal[3] = {
+                    pos[0] + cy * HIP[k][0] - sy * HIP[k][1] + 0.5 * PERIOD * DUTY * vel[0],
+                    pos[1] + sy * HIP[k][0] + cy * HIP[k][1] + 0.5 * PERIOD * DUTY * vel[1],
+                    z - length,
+                };
+                pull_foot(tau, k, goal, vel, 0.6);
+            }
+            return;
+        }
+        part = J_LAND;
+        part_t = now;
+        iv[0] = iv[1] = iz = 0.0;
+        v_ref[0] = clamp(cy * vel[0] + sy * vel[1], -VMAX[0], VMAX[0]);
+        v_ref[1] = clamp(-sy * vel[0] + cy * vel[1], -VMAX[1], VMAX[1]);
+        reference();
+        ctl_note(&c, "jumped: the body rose to %.2f m", top);
+    }
+    if (now - part_t < LAND_SECONDS) {
+        balance(tau, all, 60.0 * (HEIGHT - z) - 14.0 * vz, NULL);
+        return;
+    }
+    mode = M_WALK;                                  /* steps settle what is left of the speed */
+    phase = 0.0;
+    still = 0;
+    iz = 0.0;
+    memset(swing, 0, sizeof swing);
+    walk(tau);
+}
+
+/* ------------------------------------------------------------------ one tick */
+
+static void control(double *tau)
+{
+    static const int all[4] = {1, 1, 1, 1};
+
+    /* Internal model: the robot's equations evaluated at the measured state. */
+    mju_copy(d->qpos, c.rep.qpos, (int)m->nq);
+    mju_copy(d->qvel, c.rep.qvel, nv);
+    mj_fwdPosition(m, d);
+    mj_fwdVelocity(m, d);
+    for (int k = 0; k < 4; k++) {
+        mju_copy3(foot[k], d->site_xpos + 3 * foot_site[k]);
+    }
+    rot = d->xmat + 9;
+    mju_mulMatVec3(omega, rot, vel + 3);            /* MuJoCo gives it in the body's frame */
+    yaw = atan2(rot[3], rot[0]);
+    cy = cos(yaw);
+    sy = sin(yaw);
+    up = rot[8];
+
+    decide(c.rep.drive, c.rep.action);
+    switch (mode) {
+    case M_WALK: walk(tau); break;
+    case M_JUMP: jump(tau); break;
+    case M_POSE: hold_pose(tau); break;
+    default:
+        stand(tau);
+        if (blend_t >= 0.0) {
+            double k = smoothstep((now - blend_t) / BLEND_SECONDS), last[NJ];
+            if (k >= 1.0) {
+                blend_t = -1.0;
+            } else {
+                reference();                        /* all four feet down, at rest */
+                balance(last, all, height(HEIGHT), NULL);
+                for (int j = 0; j < NJ; j++) {
+                    tau[j] = (1.0 - k) * last[j] + k * tau[j];
+                }
+            }
+        }
+        break;
+    }
+    for (int j = 0; j < NJ; j++) {
+        tau[j] = clamp(tau[j], m->actuator_ctrlrange[2 * j], m->actuator_ctrlrange[2 * j + 1]);
+    }
 }
 
 int main(int argc, char **argv)
@@ -64,100 +616,74 @@ int main(int argc, char **argv)
     log_cfg.logto_file = 0;
     mju_setLogConfig(log_cfg);
 
-    /* The controller's own internal model of the robot. */
-    mjModel *m = mj_loadXML(model_path, NULL, err, sizeof err);
+    m = mj_loadXML(model_path, NULL, err, sizeof err);
     if (!m) {
         fprintf(stderr, "ctl_quadruped: cannot load %s: %s\n", model_path, err);
         return EXIT_FAILURE;
     }
-    mjData *d = mj_makeData(m);
-    int nq = (int)m->nq, nv = (int)m->nv, nu = (int)m->nu;
-    if (nu != NJ || nv != NJ + 6) {
+    d = mj_makeData(m);
+    nv = (int)m->nv;
+    dt = m->opt.timestep;
+    if (m->nu != NJ || nv != NJ + 6) {
         fprintf(stderr, "ctl_quadruped: unexpected model dimensions\n");
         return EXIT_FAILURE;
     }
-    int foot[4];
     for (int k = 0; k < 4; k++) {
-        foot[k] = mj_name2id(m, mjOBJ_SITE, FEET[k]);
-        if (foot[k] < 0) {
+        foot_site[k] = mj_name2id(m, mjOBJ_SITE, FEET[k]);
+        if (foot_site[k] < 0) {
             fprintf(stderr, "ctl_quadruped: site %s missing\n", FEET[k]);
             return EXIT_FAILURE;
         }
     }
-    double mass = 0.0;
     for (int b = 0; b < (int)m->nbody; b++) {
         mass += m->body_mass[b];
     }
-    double weight = mass * -m->opt.gravity[2];
-    double *jacp = calloc(3 * (size_t)nv, sizeof(double));
+    gravity = -m->opt.gravity[2];
+    jacp = calloc(3 * (size_t)nv, sizeof(double));
 
     ctl_rt_setup("ctl_quadruped", prio, cpu);
     ctl_settle("ctl_quadruped", wait_ms);
 
-    mjrt_client_t c;
     if (ctl_open(&c, scene) != 0) {
         return EXIT_FAILURE;
     }
-    if (c.rep.nq != (uint32_t)nq || c.rep.nv != (uint32_t)nv || c.rep.nu != (uint32_t)nu) {
+    if (c.rep.nq != (uint32_t)m->nq || c.rep.nv != (uint32_t)nv || c.rep.nu != (uint32_t)m->nu) {
         fprintf(stderr, "ctl_quadruped: mjrt serves a different model\n");
         return EXIT_FAILURE;
     }
-    ctl_note(&c, "ctl_quadruped up: model-based stance control (MuJoCo %s inside the controller)", mj_versionString());
+    c.drives = 1;
+    ctl_note(&c, "ctl_quadruped up: model-based control (MuJoCo %s inside the controller)", mj_versionString());
 
-    double q0[NJ], tau[NJ], t0 = c.rep.time;
+    /* these never move: mjrt's replies always land in the same buffer */
+    pos = c.rep.qpos;
+    vel = c.rep.qvel;
+    q = c.rep.qpos + 7;
+    dq = c.rep.qvel + 6;
+
     uint32_t epoch = c.rep.epoch;
-    memcpy(q0, c.rep.qpos + 7, sizeof q0);
+    double safe_from = -1.0;
+    now = c.rep.time;
+    restart();
 
     for (;;) {
+        double tau[NJ];
         ctl_handle_faults(&c, "ctl_quadruped");
         ctl_compute_begin(&c);
+        now = c.rep.time;
 
-        const double *qpos = c.rep.qpos, *qvel = c.rep.qvel;
-        const double *q = qpos + 7, *dq = qvel + 6;
-
-        /* Re-anchor the stand-up ramp after a reset, and for as long as mjrt
-         * is overriding us with its safe action: we resume from where it left the robot. */
-        if (c.rep.epoch != epoch || (c.rep.status & MJRT_ST_SAFE)) {
+        /* Start over after a reset, and for as long as mjrt is overriding us with its
+         * safe action: we resume from where it left the robot. A robot on the move is not
+         * stopped by a tick or two of it, which a late answer is enough to cause. */
+        if (!(c.rep.status & MJRT_ST_SAFE)) {
+            safe_from = -1.0;
+        } else if (safe_from < 0.0) {
+            safe_from = now;
+        }
+        if (c.rep.epoch != epoch || (safe_from >= 0.0 && (mode == M_STAND || now - safe_from > SAFE_BLIP))) {
             epoch = c.rep.epoch;
-            t0 = c.rep.time;
-            memcpy(q0, q, sizeof q0);
+            restart();
         }
-        double s = smoothstep((c.rep.time - t0) / STANDUP_SECONDS);
-
-        /* Internal model: the robot's equations evaluated at the measured state. */
-        mju_copy(d->qpos, qpos, nq);
-        mju_copy(d->qvel, qvel, nv);
-        mj_fwdPosition(m, d);
-        mj_fwdVelocity(m, d);
-
-        double ff[NJ];
-        for (int j = 0; j < NJ; j++) {
-            ff[j] = d->qfrc_bias[6 + j];
-        }
-        int stance[4], n = 0;
-        for (int k = 0; k < 4; k++) {
-            stance[k] = d->site_xpos[3 * foot[k] + 2] < STANCE_HEIGHT;
-            n += stance[k];
-        }
-        if (n) {
-            double fz = weight / n;
-            for (int k = 0; k < 4; k++) {
-                if (!stance[k]) {
-                    continue;
-                }
-                mj_jacSite(m, d, jacp, NULL, foot[k]);
-                for (int j = 0; j < NJ; j++) {
-                    ff[j] -= jacp[2 * nv + 6 + j] * fz;     /* (J^T f)_j with f = (0, 0, fz) */
-                }
-            }
-        }
-
-        for (int j = 0; j < NJ; j++) {
-            double q_des = (1.0 - s) * q0[j] + s * STAND[j];
-            double u = KP[j % 3] * (q_des - q[j]) - KD[j % 3] * dq[j] + s * ff[j];
-            double lo = m->actuator_ctrlrange[2 * j], hi = m->actuator_ctrlrange[2 * j + 1];
-            tau[j] = u < lo ? lo : (u > hi ? hi : u);
-        }
+        control(tau);
 
         ctl_compute_end(&c);
         if (ctl_step(&c, tau, NJ) != 0) {

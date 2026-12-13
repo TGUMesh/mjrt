@@ -7,22 +7,25 @@ command in this repository, given with it, so anyone can reproduce it.
 
 QNX runs: QNX SDP 8.0.0 (`com.qnx.qnx800` 8.0.0.00141), image made with `mkqnximage
 --type=qemu --arch=x86_64 --cpu=4 --ram=6G`, QEMU with KVM in WSL 2 (Ubuntu 24.04) on a
-Windows 11 laptop, December 10, 2026; the Playground (section 6) on December 12. Raw outputs:
+Windows 11 laptop, December 10, 2026; the Playground (section 6), the stress
+test (section 7) and driving (section 8) on December 12. Raw outputs:
 `build/*-qnx-x86_64.txt` after a run.
 
 ## Summary
 
 | Check | Where it ran | Command | Result |
 |---|---|---|---|
-| Controllers against the Python reference | Linux, GCC 12 (CI) | `pytest tests/test_loopback.py` | ✅ 11/11 |
-| The same, with the C side running on QNX | QNX 8.0, QEMU x86_64 | `scripts/deploy-qemu.sh --loopback` | ✅ 11/11 |
+| Controllers against the Python reference | Linux, GCC 12 (CI) | `pytest tests/test_loopback.py` | ✅ 11/11 (before the six driving tests) |
+| The same, with the C side running on QNX | QNX 8.0, QEMU x86_64 | `scripts/deploy-qemu.sh --loopback` | ✅ 17/17 |
 | MuJoCo's own unit tests on QNX | QNX 8.0, QEMU x86_64 | `qnxtests.sh` | ✅ 66/66 binaries, 3,335/3,335 tests |
 | mjrt on QNX: push, kill, hang, NaN, crash, escape | QNX 8.0, QEMU x86_64 | `scripts/demo.sh` | ✅ (escape: see 5.4) |
-| The Playground's Lua controller: examples, broken code, sandbox limits | Linux; QNX 8.0, QEMU x86_64 | `pytest tests/test_playground.py`; `deploy-qemu.sh --loopback` | ✅ 17/17 on both |
+| The Playground's Lua controller: examples, broken code, sandbox limits | Linux; QNX 8.0, QEMU x86_64 | `pytest tests/test_playground.py`; `deploy-qemu.sh --loopback` | ✅ 19/19 on QNX; 17/17 on Linux (before the two newest examples) |
 | The Playground on QNX: uploads, model swaps, errors, faults, upload rules | QNX 8.0, QEMU x86_64, plain and `--secpol=secure` | `scripts/demo.sh`, the viewer, `curl` | ✅ (see 6) |
+| The stress test on QNX: weight, wind, ice, heat, a dead motor | QNX 8.0, QEMU x86_64, plain and `--secpol=secure` | `pytest tests/test_stress.py`; `scripts/demo.sh` | ✅ 23/23 (see 7) |
+| Driving the quadruped on QNX: walk, turn, jump, poses | QNX 8.0, QEMU x86_64 | `pytest tests/test_drive.py` | ✅ 29/29 (see 8) |
 | MuJoCo 4.1.0 builds for QNX | SDP 8.0, x86_64 | `scripts/build-all.sh --tests` | ✅ |
 | The same for aarch64le, with mjrt | SDP 8.0, aarch64le | `scripts/build-all.sh --arch aarch64le --tests` | ✅ builds; not run (no aarch64 target) |
-| C sources compile against the QNX APIs | Linux, GCC 12 (CI) | `tests/compile_check.sh` | ✅ 11 files, no warnings |
+| C sources compile against the QNX APIs | Linux, GCC 12 (CI) | `tests/compile_check.sh` | ✅ 13 files, no warnings |
 | MuJoCo 4.1.0 builds with the port's patches and CMake options | Linux, GCC 12 (CI) | ci.yml, `loopback` job | ✅ |
 | The port's four patches apply to MuJoCo 4.1.0 | Linux, g++ 12 (CI) | `git apply` | ✅ |
 | Security-policy review script, including the policy recorded on QNX | Linux (CI) | `pytest tests/test_secpol_review.py` | ✅ 9/9 |
@@ -46,10 +49,12 @@ build gives the same trajectories as the official one.
 | `test_quadruped_stands_up_from_lying` | Robot lying down (keyframe `lie`), 4 s | It ends standing, and `qpos` is within 1e-6 of the reference | ✅ |
 | `test_quadruped_runs_are_identical` | Standing; 100 ms push of (60, 80, 0) N on the torso at t = 2 s; run twice | Both runs end in bit-identical `qpos` and `qvel` | ✅ |
 | `test_quadruped_push_matches_reference` (8 cases) | Standing; 100 ms push on the torso at t = 2 s, then 4 s. Cases (N/kg, direction): (4, 0°), (4, 90°), (8, 0°), (8, 45°), (8, 90°), (8, 135°), (8, 180°), (10, 90°) | Up to 8 N/kg: it ends standing, within 1e-6 of the reference. 10 N/kg sideways: it falls, as the reference does | ✅ 8/8 |
+| `test_quadruped_drives_like_the_reference` (6 cases) | Walk and stop; backwards and sideways; a curve; jump; jump while walking; sit, wave, lie, stand (5 to 15 s) | It ends standing, and the torso stays within 2 cm of the reference's path all the way | ✅ 6/6 on QNX |
 | `test_policy_swings_up_and_holds` | Cart-pole hanging down, 10 s | Upright (\|θ\| < 0.2 rad) before 3 s, held for the last 2 s, and the whole trajectory within 1e-6 of the reference | ✅ |
 
 `LOOPBACK_BIN=build-loopback pytest -q tests/test_loopback.py` (MuJoCo 4.1.0 built as in the
-CI job): **11 passed**.
+CI job): **11 passed**, before the driving tests were added. Those have run with the C side on
+QNX (section 5.3). They allow more than 1e-6 because feet landing on a floor amplify rounding.
 
 ## 2. How hard can you push the quadruped?
 
@@ -165,6 +170,7 @@ QNX are bit-identical.
 | Tests | Result |
 |---|---|
 | 11 | ✅ 11 passed (on both the 2 GB and the 6 GB VM) |
+| 17, with the six driving tests | ✅ 17 passed (6 GB VM, December 12) |
 
 ### 5.4 mjrt on QNX: `scripts/demo.sh`
 
@@ -207,6 +213,8 @@ the way an upload does.
 | `test_pendulum_swings_up_and_balances` | The pendulum example ends within 0.02 rad of upright | ✅ |
 | `test_cartpole_catches_the_tilted_pole` | The LQR example, from a 0.2 rad tilt, holds the pole up | ✅ |
 | `test_arm_follows_its_circle` | The arm's tip is within 5 cm of its circle at t = 6 s | ✅ |
+| `test_hexapod_stands_up_and_walks` | From lying down, the six-legged robot has walked more than 1.2 m after 10 s, straight and level | ✅ (QNX) |
+| `test_balancer_gets_up_and_balances` | The two-wheeled robot gets up off its bumper (14° lean) and is upright after 10 s | ✅ (QNX) |
 | `test_syntax_error_is_reported_with_its_line_and_holds` | The note names line 3, and every tick asks mjrt for the safe action | ✅ |
 | `test_runtime_error_stops_the_code_not_the_robot` | An error from t = 0.5 s holds the rest of the run | ✅ |
 | `test_endless_loop_hits_the_instruction_budget` (in `control()`), `test_endless_loop_in_the_file_itself` | `ran too long`, and the controller keeps answering | ✅ 2/2 |
@@ -219,7 +227,7 @@ the way an upload does.
 | `test_model_names_reach_init` | `init(model)` sees joint, actuator and range names from the model | ✅ |
 
 On Linux (MuJoCo 4.1.0 as in CI, Lua 5.4.7) and on QNX: `deploy-qemu.sh --loopback`, December 12,
-**28 passed** (the 11 of section 5.3 and these 17).
+**30 passed** (the first 11 of section 5.3 and these 19).
 
 ### 6.2 On QNX: the viewer and `scripts/demo.sh`
 
@@ -230,6 +238,7 @@ On Linux (MuJoCo 4.1.0 as in CI, Lua 5.4.7) and on QNX: `deploy-qemu.sh --loopba
 | A syntax error | Viewer and `demo.sh` | ✅ `lua error: controller.lua:1: 'end' expected near 'en' (still running the previous code)`; the line is highlighted in the editor |
 | A runtime error | Viewer and `demo.sh` | ✅ `SAFE ACTION ENGAGED: controller asked for it (it has no valid command)`; the fixed code takes control back (`safe action released`) |
 | A new model | Viewer (examples menu) and `demo.sh` | ✅ `model ok: arm (nq 2, nv 2, nu 2); mjrt restarts to run it`; SLM restarts mjrt with it, `ctl_lua` reconnects, the 3D view loads the new model |
+| Describe a robot (a scripted preview, no AI model) | Viewer, descriptions typed or clicked | ✅ each of the five prepared robots was written into the editor, compiled on QNX and ran under its own code; a description that fits none ("pizza") builds nothing, and "a robot dog" points to the Quadruped tab |
 | A broken model | Viewer and `demo.sh` | ✅ `model error: XML parse error … Line number=1` (or MuJoCo's own message); the old model keeps running |
 | A timestep out of range | Viewer, `timestep="0.05"` | ✅ `model error: timestep 0.05 s is outside the playground's 1 .. 20 ms (1000 .. 50 Hz)` |
 | Kill, Hang, NaN, Crash, Escape on the playground | `demo.sh` and the viewer | ✅ as for the other scenes; after Kill, SLM restarted `ctl_lua` in 0.56 s and it reloaded the code |
@@ -241,3 +250,121 @@ On Linux (MuJoCo 4.1.0 as in CI, Lua 5.4.7) and on QNX: `deploy-qemu.sh --loopba
 The QNX run found one gap, now closed: mjrt accepted any timestep of at least 1 ms, so a typo
 (`5.002`) would have made a playground loop that ticks every 5 s. It now takes 1 to 20 ms.
 
+## 7. The stress test
+
+### 7.1 Where the quadruped gives way: `python host/stress_map.py`
+
+The Python reference: the stance controller with its own, unloaded model, and
+[`host/mjrt_ref/env.py`](../host/mjrt_ref/env.py), the same physics as
+[`mjrt/env.c`](../mjrt/env.c). "Down" is the torso below 0.27 m (it stands at 0.31 m) or tilted by
+more than about 25° for 0.3 s.
+
+**Weight added at 0.5 kg/s until it goes down:**
+
+| condition | down at |
+|---|---|
+| dry floor | 19.1 kg |
+| wet floor | 20.2 kg |
+| ice | 20.1 kg |
+| wind 15 m/s from the side, gusts | 18.9 kg |
+| storm (the same wind, wet floor) | 19.8 kg |
+| storm on ice | 21.5 kg |
+
+What gives way is the posture, not the motors' peak torque. Under a load it was never told about,
+the robot leans back, the hind legs carry more and more of it, and at about 0.27 m they fold until
+the shins rest on the floor. A slippery floor hardly matters for standing still.
+
+**A fixed load, held for 180 s** (hottest motor at the end):
+
+| load | 25 °C | 45 °C | 60 °C |
+|---|---|---|---|
+| 10 kg | holds (57 °C) | holds (76 °C) | holds (90 °C) |
+| 12 kg | holds (66 °C) | holds (85 °C) | holds (99 °C) |
+| 14 kg | holds (79 °C) | holds (98 °C) | holds (112 °C) |
+| 15 kg | holds (89 °C) | holds (108 °C) | down after 137 s |
+| 16 kg | holds (104 °C) | down after 127 s | down after 89 s |
+| 17 kg | down after 30 s | down after 30 s | down after 30 s |
+| 18 kg | down after 7 s | down after 7 s | down after 7 s |
+| 20 kg | down after 3 s | down after 3 s | down after 3 s |
+| 25 kg | down after 1 s | down after 1 s | down after 1 s |
+
+So 16 kg is fine on a cool day, and too much at 45 °C: the hind knees heat up until their torque is
+limited. From 17 kg the posture fails first, at any temperature.
+
+**Gusting wind for 20 s, without a load** (distance moved):
+
+| floor, wind | 10 m/s | 15 m/s | 20 m/s | 25 m/s | 30 m/s |
+|---|---|---|---|---|---|
+| dry, from behind | up (0.0 m) | up (0.0 m) | up (0.1 m) | up (0.1 m) | up (0.2 m) |
+| dry, from the side | up (0.0 m) | up (0.1 m) | down after 6 s | down after 2 s | down after 1 s |
+| ice, from behind | up (0.0 m) | up (0.0 m) | up (0.4 m) | up (10.7 m) | up (64.6 m) |
+| ice, from the side | up (0.1 m) | up (0.6 m) | up (56.6 m) | up (133.7 m) | up (218.1 m) |
+
+On ice the gale cannot topple the robot, because the feet slide before it tips.
+
+### 7.2 On QNX: `pytest tests/test_stress.py`
+
+Drives the running quadruped through mjweb, as the viewer does. `deploy-qemu.sh --loopback` runs it
+on the target; to run it by hand, set `MJRT_URL`.
+
+| Test | Passes when | Result |
+|---|---|---|
+| `test_bad_commands_are_refused` (16 cases) | Out of range, NaN, unknown names: refused, and nothing changes | ✅ 16/16 |
+| `test_ten_kilograms_hold_with_the_sag_of_the_reference` | Torso at 0.300 m ± 4 mm, as in the reference; back to its old height without the load | ✅ |
+| `test_breaking_point_matches_the_reference` | Starting from 12 kg, plus 0.5 kg/s: down within 1.5 kg of the reference's 19.1 kg | ✅ held 18.6 kg, down at 19.1 kg |
+| `test_it_stands_up_again_without_the_load` | After `env clear` and `reset` it stands at full height | ✅ |
+| `test_storm_is_survived_and_a_side_gale_is_not` | Up after 10 s of `storm`; down within 10 s at 30 m/s from the side | ✅ |
+| `test_on_ice_the_gale_slides_it_away` | Moved by more than 1 m, still standing | ✅ |
+| `test_heavy_load_heats_the_knees_until_torque_is_limited` | A motor reaches 90 °C and is limited, then cools | ✅ |
+| `test_a_dead_knee_brings_it_down` | Down, with zero torque on that motor | ✅ |
+
+The heat result was repeated by hand on QNX: with 16 kg at 45 °C the robot went down after 127 s, as
+in the reference, and at 25 °C it held for the full 180 s.
+
+Changing the load costs the physics loop nothing we could measure: with 200 load changes in 20 s,
+mjrt's average tick work was the same as without (our own statistics, in a VM).
+
+On the image that enforces the security policy, `demo.sh` runs the whole stress test without a new
+rule: it uses the `cmd` file that was already there.
+
+## 8. Driving the robot dog
+
+### 8.1 On QNX: `pytest tests/test_drive.py`
+
+Drives the running quadruped through mjweb, as the viewer does. `deploy-qemu.sh --loopback` runs
+it on the target after the stress tests.
+
+| Test | Passes when | Result |
+|---|---|---|
+| `test_bad_commands_are_refused` (10 cases) | Too fast, NaN, extra or missing words: refused, and nothing changes | ✅ 10/10 |
+| `test_the_limits_themselves_are_allowed` (7 cases) | `walk 1.2` and the other top speeds are accepted. (QNX reads "1.2" as a number one bit larger than the compiler's, so an exact comparison refused it) | ✅ 7/7 |
+| `test_walks_at_full_speed` | 4 s at 1.2 m/s: more than 3.3 m ahead, upright | ✅ |
+| `test_only_for_controllers_that_can_be_driven` | `walk` on the cart-pole is refused (501) | ✅ |
+| `test_walks_forward_and_stops` | 4 s at 0.8 m/s: 2.3 to 3.6 m ahead, less than 0.2 m sideways; then it stands still | ✅ |
+| `test_walks_backwards_sideways_and_turns` | Each moves it the right way, upright throughout | ✅ |
+| `test_a_timed_walk_ends_by_itself` | It stops 1 s after the last renewal; renewals don't fill the log | ✅ |
+| `test_jumps` | The body rises above 0.42 m (it stands at 0.31 m), and it lands standing | ✅ |
+| `test_jumps_out_of_a_walk` | It leaps, lands and walks on | ✅ |
+| `test_poses_are_not_a_collapse` | Sit, lie and wave reach their heights, no DOWN event, and it gets up again | ✅ |
+| `test_walks_with_a_load_and_on_a_wet_floor` | 8 kg on its back, friction 0.5, 4 s at 0.5 m/s: more than 1.2 m ahead, upright | ✅ |
+| `test_a_controller_crash_while_walking` | Safe action, restart, standing again, and it does not walk until told to | ✅ |
+| `test_the_safe_action_stops_a_walk` | It sinks while mjrt holds the safe action, then gets up and goes on | ✅ |
+| `test_a_fallen_robot_says_so` | Turned over by a push, it answers `walk` with "I have fallen over: reset me first" | ✅ |
+
+`scripts/demo.sh` starts with a walk, a leap out of it (the body rose to 0.50 m), a curve and the poses.
+It passes on the plain image and on the one that enforces the security policy, without a new rule.
+
+### 8.2 What the Python reference can do
+
+Single runs of [`host/mjrt_ref/quadruped.py`](../host/mjrt_ref/quadruped.py), to show where the limits are:
+
+| Scenario | Result |
+|---|---|
+| Jump, standing | The body rises to 0.48 m, about 0.4 s in the air, and lands upright |
+| Jump while walking at 0.5, 1.0 and 1.2 m/s, sideways, and turning | Lands upright and walks on |
+| Jump with 3 and 6 kg on its back | Rises to 0.49 and 0.48 m, lands upright |
+| Jump with 10 kg | Barely leaves the ground, stays upright |
+| Pushes of 8 N/kg for 100 ms from eight directions, while walking at 0.8 m/s | All survived |
+| Walking at 0.6 m/s with 15 kg; with 20 kg | Walks; goes down |
+| Walking and jumping on ice (friction 0.1) | Falls over |
+| Twelve random sequences of commands, 26 s each | Upright at the end of all twelve |

@@ -7,6 +7,8 @@
  *   cat /dev/mujoco/quadruped/stats           our loop timing
  *   echo "0 80 0 100" > /dev/mujoco/quadruped/push/torso   80 N sideways for 100 ms
  *   echo "fault kill"  > /dev/mujoco/quadruped/cmd
+ *   echo "walk 0.5"    > /dev/mujoco/quadruped/cmd         walk, jump, sit: see drive.c
+ *   echo "load 10"     > /dev/mujoco/quadruped/cmd         the stress test, see env.c
  *
  * Controllers open "ctl" read/write and exchange one message per tick with
  * MsgSend(); see mjrt_proto.h. Requests are answered from the physics thread
@@ -46,7 +48,7 @@ struct mj_ocb;
 
 enum node {
     N_ROOT, N_INFO, N_MODEL, N_STATE, N_QPOS, N_QVEL, N_CTRL, N_SENSOR,
-    N_STATS, N_EVENTS, N_BODIES, N_CMD, N_CTL, N_PUSHDIR, N_PUSH,
+    N_STATS, N_EVENTS, N_BODIES, N_ENV, N_CMD, N_CTL, N_PUSHDIR, N_PUSH,
 };
 
 static const struct {
@@ -64,6 +66,7 @@ static const struct {
     {"stats",      N_STATS,   S_IFREG | 0444},
     {"events",     N_EVENTS,  S_IFREG | 0444},
     {"bodies",     N_BODIES,  S_IFREG | 0444},
+    {"env",        N_ENV,     S_IFREG | 0444},
     {"cmd",        N_CMD,     S_IFREG | 0222},
     {"ctl",        N_CTL,     S_IFCHR | 0666},
     {"push",       N_PUSHDIR, S_IFDIR | 0555},
@@ -170,6 +173,8 @@ static int mj_open(resmgr_context_t *ctp, io_open_t *msg, iofunc_attr_t *handle,
         g.ctl_heard = 0;
         g.ctl_silent = 0;
         g.ctl_rcvid = 0;
+        g.ctl_drives = 0;
+        drive_clear();
         if (g.stats.ctl_connects++ > 0) {
             g.ctl_restarts++;
         }
@@ -249,6 +254,7 @@ static char *generate(struct mj_ocb *ocb, size_t *len)
     case N_STATS:  return export_stats_text(len);
     case N_EVENTS: return events_text(len);
     case N_BODIES: return export_bodies_text(len);
+    case N_ENV:    return export_env_text(len);
     case N_CTL:
         pthread_mutex_lock(&g.lock);
         sb_printf(&s, "controller %s, pid %d, restarts %u\n", g.ctl_open ? "connected" : "absent",
@@ -307,9 +313,14 @@ static int mj_read(resmgr_context_t *ctp, io_read_t *msg, struct mj_ocb *ocb)
 
 static int do_command(char *line)
 {
-    char *save = NULL;
+    char *save = NULL, *args[4], said[64] = "";
+    int nargs = 0;
     char *verb = strtok_r(line, " \t\r\n", &save);
-    char *arg = strtok_r(NULL, " \t\r\n", &save);
+    while (verb && nargs < 4 && (args[nargs] = strtok_r(NULL, " \t\r\n", &save)) != NULL) {
+        size_t n = strlen(said);
+        snprintf(said + n, sizeof said - n, " %s", args[nargs++]);
+    }
+    char *arg = nargs ? args[0] : NULL;
     int status = EOK;
 
     if (!verb) {
@@ -353,12 +364,18 @@ static int do_command(char *line)
         else if (!strcasecmp(arg, "clear"))    g.fault_pending = MJRT_FAULT_NONE;
         else status = EINVAL;
     } else {
-        status = EINVAL;
+        status = drive_command(verb, args, nargs);     /* walk, stop, jump, sit, lie, stand, wave */
+        if (status == DRIVE_UNKNOWN) {
+            status = env_command(verb, args, nargs);   /* load, wind, floor, heat, motor, storm, env */
+        }
     }
     pthread_mutex_unlock(&g.lock);
+    if (status == DRIVE_QUIET) {
+        return EOK;
+    }
 
     if (status == EOK) {
-        event("command: %s%s%s", verb, arg ? " " : "", arg ? arg : "");
+        event("command: %s%s", verb, said);
     }
     return status;
 }
@@ -458,6 +475,7 @@ static int mj_msg(resmgr_context_t *ctp, io_msg_t *msg, struct mj_ocb *ocb)
         pthread_mutex_unlock(&g.lock);
         return EBUSY;                      /* one outstanding step per controller */
     }
+    g.ctl_drives = (req.flags & MJRT_REQ_DRIVES) != 0;
     if (req.flags & MJRT_REQ_HOLD) {
         g.ctl_hold = 1;                    /* alive, but no command: safe action */
         g.ctl_fresh = 0;
@@ -525,6 +543,7 @@ static int mj_close_ocb(resmgr_context_t *ctp, void *reserved, struct mj_ocb *oc
         g.ctl_hold = 0;
         g.ctl_missed = 0;
         g.ctl_rcvid = 0;
+        drive_clear();
         pthread_mutex_unlock(&g.lock);
         event("controller disconnected: pid %d", (int)pid);
     }

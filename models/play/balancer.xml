@@ -1,0 +1,76 @@
+<!--
+  mjrt Playground example: a robot on two wheels that has to keep its balance.
+  Copyright 2026 The mjrt authors. Licensed under the Apache License, Version 2.0.
+
+  One free body and two driven wheels, so nothing but the motors keeps it upright. Without a
+  controller it leans on one of its two bumpers, at about 14 degrees, and it can get up from
+  there: balancer.lua does.
+-->
+<mujoco model="balancer">
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.002" integrator="implicitfast"/>
+
+  <asset>
+    <texture name="grid" type="2d" builtin="checker" rgb1="0.16 0.18 0.22" rgb2="0.12 0.13 0.16" width="512" height="512" mark="edge" markrgb="0.25 0.28 0.33"/>
+    <material name="grid" texture="grid" texrepeat="8 8" reflectance="0.1"/>
+    <material name="shell" rgba="0.18 0.20 0.24 1"/>
+    <material name="frame" rgba="0.10 0.11 0.13 1"/>
+    <material name="light" rgba="0.72 0.75 0.80 1"/>
+    <material name="accent" rgba="1.0 0.42 0.12 1"/>
+  </asset>
+
+  <default>
+    <!-- everything touches the floor, nothing touches the rest of the robot -->
+    <geom contype="0" conaffinity="1" friction="1 0.005 0.0001"/>
+    <default class="look">
+      <geom contype="0" conaffinity="0" mass="0"/>
+    </default>
+    <default class="wheel">
+      <joint type="hinge" axis="0 1 0" damping="0.002" armature="0.001"/>
+      <geom type="cylinder" size="0.08 0.018" mass="0.25" material="frame"/>
+      <motor ctrlrange="-2 2"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <light pos="0 -1 3" dir="0 0.3 -1" diffuse="0.8 0.8 0.8"/>
+    <geom name="floor" type="plane" size="0 0 0.05" material="grid" contype="1" conaffinity="0"/>
+    <body name="chassis" pos="0 0 0.08">
+      <freejoint name="root"/>
+      <geom name="base" type="box" pos="0 0 0.02" size="0.05 0.085 0.03" mass="0.8" material="shell"/>
+      <geom name="mast_left" type="capsule" fromto="0 0.06 0.05 0 0.06 0.34" size="0.009" mass="0.05" material="light"/>
+      <geom name="mast_right" type="capsule" fromto="0 -0.06 0.05 0 -0.06 0.34" size="0.009" mass="0.05" material="light"/>
+      <geom name="shelf" type="box" pos="0 0 0.18" size="0.045 0.075 0.008" mass="0.1" material="shell"/>
+      <geom name="head" type="box" pos="0 0 0.36" size="0.045 0.08 0.035" mass="0.5" material="shell"/>
+      <geom name="stripe" class="look" type="box" pos="0 0 0.36" size="0.046 0.081 0.006" material="accent"/>
+      <geom name="eye_left" class="look" type="sphere" pos="0.042 0.03 0.375" size="0.011" material="light"/>
+      <geom name="eye_right" class="look" type="sphere" pos="0.042 -0.03 0.375" size="0.011" material="light"/>
+      <geom name="bumper_front" type="capsule" fromto="0.11 -0.05 -0.04 0.11 0.05 -0.04" size="0.01" mass="0.03" friction="0.1 0.005 0.0001" material="accent"/>
+      <geom name="bumper_back" type="capsule" fromto="-0.11 -0.05 -0.04 -0.11 0.05 -0.04" size="0.01" mass="0.03" friction="0.1 0.005 0.0001" material="accent"/>
+      <geom name="arm_front" class="look" type="capsule" fromto="0.04 0 0 0.11 0 -0.04" size="0.008" material="frame"/>
+      <geom name="arm_back" class="look" type="capsule" fromto="-0.04 0 0 -0.11 0 -0.04" size="0.008" material="frame"/>
+      <body name="wheel_left" pos="0 0.115 0" childclass="wheel">
+        <joint name="left"/>
+        <geom name="tire_left" zaxis="0 1 0"/>
+        <geom name="hub_left" class="look" type="cylinder" zaxis="0 1 0" size="0.045 0.0195" material="light"/>
+        <geom name="spoke_left" class="look" type="box" size="0.07 0.0205 0.008" material="accent"/>
+      </body>
+      <body name="wheel_right" pos="0 -0.115 0" childclass="wheel">
+        <joint name="right"/>
+        <geom name="tire_right" zaxis="0 1 0"/>
+        <geom name="hub_right" class="look" type="cylinder" zaxis="0 1 0" size="0.045 0.0195" material="light"/>
+        <geom name="spoke_right" class="look" type="box" size="0.07 0.0205 0.008" material="accent"/>
+      </body>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <motor name="left" joint="left" class="wheel"/>
+    <motor name="right" joint="right" class="wheel"/>
+  </actuator>
+
+  <keyframe>
+    <!-- leaning on the front bumper -->
+    <key name="start" qpos="0 0 0.08  0.99250 0 0.12219 0  0 0"/>
+  </keyframe>
+</mujoco>

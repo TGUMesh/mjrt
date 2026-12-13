@@ -2,7 +2,7 @@
  * mjrt: MuJoCo physics as a real-time QNX service.
  * Copyright 2026 The mjrt authors. Licensed under the Apache License, Version 2.0.
  *
- *   mjrt -m /data/mjrt/models/quadruped.xml -k stand -s damp:4 -c 1
+ *   mjrt -m /data/mjrt/models/quadruped.xml -k stand -s damp:4 -c 1 -B torso:0.27
  *   mjrt -m /data/mjrt/models/cartpole.xml  -k down  -s damp:5 -c 1
  *   mjrt -m /data/mjrt/play/model.xml -n playground -R /data/mjrt/play/model.next.xml
  *
@@ -10,6 +10,9 @@
  * the model waiting at the -R path and, if MuJoCo compiles it and it fits, makes
  * it the model and restarts mjrt (through SLM) to run it. A playground starts, and
  * resets, to the model's first keyframe if it has one.
+ *
+ * -B names the body that carries the weight of the stress test ("load 10", see env.c),
+ * and the height below which that body means the robot is down.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -29,7 +32,7 @@ static void usage(void)
     fprintf(stderr,
             "usage: mjrt -m model.xml [-n scene] [-k keyframe] [-r rate_hz] [-p prio] [-c cpu]\n"
             "            [-s damp:<gain>|zero|hold] [-M max_missed_ticks] [-W watchdog_ms]\n"
-            "            [-R next_model.xml] [-v]\n"
+            "            [-R next_model.xml] [-B payload_body[:min_height_m]] [-v]\n"
             "Serves the simulation at " MJRT_ROOT "/<scene> (default scene: model file name).\n");
     exit(EXIT_FAILURE);
 }
@@ -175,7 +178,7 @@ int main(int argc, char **argv)
     g.cfg.safe = SAFE_DAMP;
     g.cfg.safe_gain = 4.0;
 
-    while ((opt = getopt(argc, argv, "m:n:k:r:p:c:s:M:W:R:v")) != -1) {
+    while ((opt = getopt(argc, argv, "m:n:k:r:p:c:s:M:W:R:B:v")) != -1) {
         switch (opt) {
         case 'm': g.cfg.model_path = optarg; break;
         case 'n': g.cfg.scene = optarg; break;
@@ -187,6 +190,15 @@ int main(int argc, char **argv)
         case 'M': g.cfg.max_missed = atoi(optarg); break;
         case 'W': g.cfg.watchdog_ms = atoi(optarg); break;
         case 'R': g.cfg.next_path = optarg; break;
+        case 'B': {
+            char *colon = strchr(optarg, ':');
+            if (colon) {
+                *colon = '\0';
+                g.cfg.payload_min_z = strtod(colon + 1, NULL);
+            }
+            g.cfg.payload_body = optarg;
+            break;
+        }
         case 'v': g.cfg.verbose = 1; break;
         default:  usage();
         }
@@ -247,6 +259,9 @@ int main(int argc, char **argv)
     g.s_sensor = calloc((size_t)(g.nsensordata ? g.nsensordata : 1), sizeof(double));
     g.s_xpos = calloc(3 * (size_t)g.nbody, sizeof(double));
     g.s_xquat = calloc(4 * (size_t)g.nbody, sizeof(double));
+    if (env_init() != 0) {
+        return EXIT_FAILURE;
+    }
     g_model_json = export_model_json(g.m, &g_model_json_len);
     if (!g.s_qpos || !g.s_qvel || !g.s_ctrl || !g.s_sensor || !g.s_xpos || !g.s_xquat || !g_model_json) {
         fprintf(stderr, "mjrt: out of memory\n");

@@ -14,6 +14,8 @@
  *   LOOPBACK_KEY      keyframe to start from (optional)
  *   LOOPBACK_SECONDS  simulated duration (default 6)
  *   LOOPBACK_PUSH     "t0 duration body fx fy fz": a force on a body, in N (optional)
+ *   LOOPBACK_DRIVE    "t vx vy turn; t jump; ...": what the operator asks for, from time t
+ *                     on: a speed, or jump, sit, lie, stand, wave (optional)
  *   LOOPBACK_TRACE    CSV file: time and qpos after every tick (optional)
  *   LOOPBACK_COPY     "t src dst": at simulated time t, replace file dst with a copy of
  *                     src (tests ctl_lua's reloading of its code; optional)
@@ -41,6 +43,9 @@ static struct {
     double t0, dur, f[3];
     int    body;
 } push = {0.0, 0.0, {0.0, 0.0, 0.0}, -1};
+static struct { double t, v[3]; uint32_t action; } drives[32];
+static int      ndrives, next_drive;
+static double   drive[3];
 static FILE    *trace;
 static struct { double t; char src[512], dst[512]; int done; } copy = {0.0, "", "", 1};
 static uint64_t holds;
@@ -56,6 +61,16 @@ static void fill_reply(mjrt_client_t *c)
     r->epoch = 0;
     r->status = 0;
     r->fault = MJRT_FAULT_NONE;
+    r->action = MJRT_ACT_NONE;
+    while (next_drive < ndrives && drives[next_drive].t <= sim_d->time + 1e-9) {
+        if (drives[next_drive].action != MJRT_ACT_NONE) {
+            r->action = drives[next_drive].action;
+        } else {
+            memcpy(drive, drives[next_drive].v, sizeof drive);
+        }
+        next_drive++;
+    }
+    memcpy(r->drive, drive, sizeof r->drive);
     r->nq = (uint32_t)sim_m->nq;
     r->nv = (uint32_t)sim_m->nv;
     r->nu = (uint32_t)sim_m->nu;
@@ -63,6 +78,38 @@ static void fill_reply(mjrt_client_t *c)
     memcpy(r->qpos, sim_d->qpos, sizeof(double) * (size_t)sim_m->nq);
     memcpy(r->qvel, sim_d->qvel, sizeof(double) * (size_t)sim_m->nv);
     memcpy(r->sensordata, sim_d->sensordata, sizeof(double) * (size_t)sim_m->nsensordata);
+}
+
+/* LOOPBACK_DRIVE: 0, or -1 if it makes no sense */
+static int parse_drives(const char *s)
+{
+    static const char *names[] = {"", "jump", "sit", "lie", "stand", "wave"};   /* enum mjrt_action */
+    while (*s && ndrives < (int)(sizeof drives / sizeof drives[0])) {
+        char part[96], word[16];
+        size_t n = strcspn(s, ";");
+        if (n >= sizeof part) {
+            return -1;
+        }
+        memcpy(part, s, n);
+        part[n] = '\0';
+        s += n + (s[n] == ';');
+        double *v = drives[ndrives].v;
+        if (sscanf(part, "%lf %lf %lf %lf", &drives[ndrives].t, &v[0], &v[1], &v[2]) != 4) {
+            if (sscanf(part, "%lf %15s", &drives[ndrives].t, word) != 2) {
+                return -1;
+            }
+            for (uint32_t a = 1; a < sizeof names / sizeof names[0]; a++) {
+                if (!strcmp(word, names[a])) {
+                    drives[ndrives].action = a;
+                }
+            }
+            if (drives[ndrives].action == MJRT_ACT_NONE) {
+                return -1;
+            }
+        }
+        ndrives++;
+    }
+    return *s ? -1 : 0;
 }
 
 static void write_trace(void)
@@ -145,6 +192,11 @@ int ctl_open(mjrt_client_t *c, const char *scene)
             fprintf(stderr, "loopback: bad LOOPBACK_PUSH \"%s\" (want: t0 duration body fx fy fz)\n", p);
             return -1;
         }
+    }
+    const char *dr = getenv("LOOPBACK_DRIVE");
+    if (dr && parse_drives(dr) != 0) {
+        fprintf(stderr, "loopback: bad LOOPBACK_DRIVE \"%s\" (want: t vx vy turn; t jump; ...)\n", dr);
+        return -1;
     }
     const char *cp = getenv("LOOPBACK_COPY");
     if (cp && *cp) {

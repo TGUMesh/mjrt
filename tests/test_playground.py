@@ -2,7 +2,7 @@
 
 controllers/ctl_lua.c is compiled unchanged against the in-process MuJoCo simulation of
 tests/loopback (the loopback_lua binary), so these tests run the real sandbox, the real
-error handling and the real reloading, without mjrt. They check that the three
+error handling and the real reloading, without mjrt. They check that the five
 Playground examples do their job, and that broken or hostile code becomes an error
 message and a request for the safe action (ctl_hold), never a hang or a crash.
 
@@ -113,6 +113,32 @@ def test_arm_follows_its_circle(tmp_path):
     target = (0.45 + 0.18 * math.cos(2 * math.pi * seconds / 4), 0.05 + 0.18 * math.sin(2 * math.pi * seconds / 4))
     assert math.dist(tip, target) < 0.05, (tip, target)
     assert r.says("arm: 2 joints, 2 motors")
+
+
+def upright(quat) -> float:
+    """Cosine of the tilt of a free body: 1 = level."""
+    _, x, y, _ = quat
+    return 1 - 2 * (x * x + y * y)
+
+
+def test_hexapod_stands_up_and_walks(tmp_path):
+    r = run_lua("hexapod", example("hexapod"), seconds=10, key="start", tmp_path=tmp_path)
+    assert r.code == 0, r.err
+    assert r.result["holds"] == 0, r.err
+    x, y, z = r.result["qpos"][:3]
+    assert x > 1.2 and abs(y) < 0.2, r.result        # 0.2 m/s once it is up
+    assert 0.10 < z < 0.12 and upright(r.result["qpos"][3:7]) > 0.99, r.result
+    assert r.says("hexapod: 6 legs, 18 motors")
+
+
+def test_balancer_gets_up_and_balances(tmp_path):
+    r = run_lua("balancer", example("balancer"), seconds=10, key="start", tmp_path=tmp_path)
+    assert r.code == 0, r.err                        # it starts leaning 14 degrees, on its bumper
+    assert r.result["holds"] == 0, r.err
+    x, y = r.result["qpos"][:2]
+    assert abs(x) < 0.5 and abs(y) < 0.05, r.result
+    assert upright(r.result["qpos"][3:7]) > 0.99, r.result
+    assert r.says("balancing") and not r.says("fallen")
 
 
 # ------------------------------------------------------------------ broken code: an error, never a crash

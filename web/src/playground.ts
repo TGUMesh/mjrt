@@ -24,13 +24,19 @@ import armXml from '../../models/play/arm.xml?raw';
 import armLua from '../../models/play/arm.lua?raw';
 import cartpoleXml from '../../models/play/cartpole.xml?raw';
 import cartpoleLua from '../../models/play/cartpole.lua?raw';
+import hexapodXml from '../../models/play/hexapod.xml?raw';
+import hexapodLua from '../../models/play/hexapod.lua?raw';
+import balancerXml from '../../models/play/balancer.xml?raw';
+import balancerLua from '../../models/play/balancer.lua?raw';
 
 export const PLAY_SCENE = 'playground';
 
-const EXAMPLES: Record<string, { title: string; xml: string; lua: string }> = {
+export const EXAMPLES = {
   pendulum: { title: 'Pendulum swing-up', xml: pendulumXml, lua: pendulumLua },
   arm: { title: 'Two-link arm drawing a circle', xml: armXml, lua: armLua },
   cartpole: { title: 'Cart-pole balance (LQR)', xml: cartpoleXml, lua: cartpoleLua },
+  hexapod: { title: 'Six-legged walker', xml: hexapodXml, lua: hexapodLua },
+  balancer: { title: 'Two-wheeled balancer', xml: balancerXml, lua: balancerLua },
 };
 
 /** The line an error message points at, highlighted until the next message. */
@@ -67,7 +73,7 @@ const theme = EditorView.theme(
     '&': { height: '100%', fontSize: '12.5px', backgroundColor: 'transparent', color: 'var(--text-primary)' },
     '.cm-scroller': { fontFamily: 'var(--mono)', lineHeight: '1.55' },
     '.cm-content': { caretColor: 'var(--accent)' },
-    '.cm-gutters': { backgroundColor: 'transparent', color: 'var(--text-faint)', border: 'none' },
+    '.cm-gutters': { backgroundColor: '#0c0e12', color: 'var(--text-faint)', border: 'none' },
     '.cm-activeLine': { backgroundColor: 'rgba(255,255,255,0.035)' },
     '.cm-activeLineGutter': { backgroundColor: 'transparent', color: 'var(--text-secondary)' },
     '.cm-cursor': { borderLeftColor: 'var(--accent)' },
@@ -88,6 +94,7 @@ export class Playground {
   private running: Record<PlayFile, string> = { 'model.xml': '', 'controller.lua': '' };
   private loaded = false;
   private busy = false;
+  private building = false;           // build() is typing: the editor is read-only
   private watchFrom = 0;              // ms timestamp: show code/model messages that arrive after a Run
 
   constructor(
@@ -106,9 +113,9 @@ export class Playground {
     const pick = root.querySelector<HTMLSelectElement>('#play-example')!;
     for (const [id, ex] of Object.entries(EXAMPLES)) pick.add(new Option(ex.title, id));
     pick.addEventListener('change', () => {
-      const ex = EXAMPLES[pick.value];
+      const ex = EXAMPLES[pick.value as keyof typeof EXAMPLES] as { xml: string; lua: string } | undefined;
       pick.value = '';
-      if (!ex) return;
+      if (!ex || this.isBusy()) return;
       this.setDoc('model.xml', ex.xml);
       this.setDoc('controller.lua', ex.lua);
       this.show('controller.lua');
@@ -178,7 +185,7 @@ export class Playground {
         extensions: [
           lineNumbers(), highlightActiveLineGutter(), highlightActiveLine(), drawSelection(), history(),
           indentOnInput(), bracketMatching(), lang, syntaxHighlighting(style), theme, errorLine,
-          EditorState.tabSize.of(2),
+          EditorState.tabSize.of(2), EditorView.editable.of(!this.building),
           runKeys, keymap.of([indentWithTab, ...defaultKeymap, ...historyKeymap]),
           EditorView.updateListener.of((u) => u.docChanged && this.renderTabs()),
         ],
@@ -230,9 +237,13 @@ export class Playground {
     el.title = s.text;
   }
 
-  /** Save what changed and make QNX run it. */
-  async run() {
-    if (this.busy) return;
+  isBusy(): boolean {
+    return this.busy || this.building;
+  }
+
+  /** Save what changed and make QNX run it. True when QNX took all of it. */
+  async run(compiled?: () => void): Promise<boolean> {
+    if (this.isBusy()) return false;
     this.busy = true;
     const runBtn = this.root.querySelector<HTMLButtonElement>('#play-run')!;
     runBtn.disabled = true;
@@ -240,11 +251,12 @@ export class Playground {
     const code = this.text('controller.lua');
     const modelChanged = model !== this.running['model.xml'];
     const codeChanged = code !== this.running['controller.lua'];
-    this.watchFrom = Date.now();
+    // a new model's code meets the old model for a moment: what it says then means nothing
+    this.watchFrom = modelChanged ? Infinity : Date.now();
     try {
       if (!modelChanged && !codeChanged) {
         this.status({ kind: 'idle', text: 'Nothing changed: QNX is already running this.' });
-        return;
+        return true;
       }
       this.status({ kind: 'busy', text: 'Saving on QNX…' });
       if (codeChanged) {
@@ -259,23 +271,95 @@ export class Playground {
           await api.cmd(PLAY_SCENE, 'reload');
         } catch {
           await this.showModelError();
-          return;
+          return false;
         }
         this.running['model.xml'] = model;
         this.status({ kind: 'busy', text: 'Model OK. mjrt restarts with it (SLM brings it back)…' });
         await this.waitForRestart(before);
+        this.watchFrom = Date.now();
         await this.hooks.reselect();
-        this.status({ kind: 'ok', text: 'Running your model on QNX.' });
+        compiled?.();
+        // the model ran without its controller for the first half second (a pole has fallen
+        // by then): once the controller is there, start again from the model's start pose
+        if (await this.inControl(3000)) {
+          await api.cmd(PLAY_SCENE, 'reset');
+          this.status({ kind: 'ok', text: 'Running your model on QNX.' });
+        }
       } else {
         this.status({ kind: 'busy', text: 'Saved. ctl_lua loads it within half a second…' });
       }
+      return true;
     } catch (e) {
       this.status({ kind: 'error', text: (e as Error).message });
+      return false;
     } finally {
+      this.watchFrom = Math.min(this.watchFrom, Date.now());
       this.busy = false;
       runBtn.disabled = false;
       this.renderTabs();
     }
+  }
+
+  /** Type an example's files into the editor, then run them on QNX (builder.ts). */
+  async build(id: keyof typeof EXAMPLES, next: (step: 'code' | 'compile' | 'control') => void): Promise<boolean> {
+    if (this.isBusy()) return false;
+    const ex = EXAMPLES[id];
+    const controls = this.root.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('.card-head button[data-file], #play-run, #play-revert, #play-example');
+    this.building = true;
+    for (const c of controls) c.disabled = true;
+    try {
+      this.status({ kind: 'busy', text: 'Writing the robot’s files…' });
+      await this.type('model.xml', ex.xml);
+      next('code');
+      await this.type('controller.lua', ex.lua);
+    } finally {
+      this.building = false;
+      for (const c of controls) c.disabled = false;
+      this.setDoc('model.xml', ex.xml);            // editable again
+      this.setDoc('controller.lua', ex.lua);
+      this.show('controller.lua');
+      setTimeout(() => this.view.scrollDOM.scrollTo(0, 0), 50);
+    }
+    next('compile');
+    let told = false;
+    const taking = () => {
+      if (!told) next('control');
+      told = true;
+    };
+    if (!(await this.run(taking))) return false;
+    taking();                                      // same model as before: nothing to compile
+    if (await this.inControl(8000)) return true;
+    this.status({ kind: 'error', text: 'The controller did not take over within 8 s: see Events.' });
+    return false;
+  }
+
+  private async type(file: PlayFile, text: string) {
+    const seconds = matchMedia('(prefers-reduced-motion: reduce)').matches || document.hidden ? 0 : 1.8;
+    this.setDoc(file, seconds ? '' : text);
+    this.show(file);
+    const t0 = performance.now();
+    for (let at = 0; seconds && at < text.length;) {
+      await new Promise((r) => setTimeout(r, 30));
+      const to = Math.min(text.length, Math.ceil((text.length * (performance.now() - t0)) / (1000 * seconds)));
+      const end = this.view.state.doc.length;
+      this.view.dispatch({ changes: { from: end, insert: text.slice(at, to) } });
+      this.view.scrollDOM.scrollTop = this.view.scrollDOM.scrollHeight;
+      at = to;
+    }
+  }
+
+  /** Until the controller has been in control for a moment. */
+  private async inControl(timeout: number): Promise<boolean> {
+    const t0 = Date.now();
+    let since = 0;
+    while (Date.now() - t0 < timeout) {
+      await new Promise((r) => setTimeout(r, 200));
+      const s = await api.state(PLAY_SCENE).catch(() => null);
+      if (!s || !s.ctl.connected || s.safe) since = 0;
+      else if (!since) since = Date.now();
+      else if (Date.now() - since >= 600) return true;
+    }
+    return false;
   }
 
   private async showModelError() {

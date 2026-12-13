@@ -34,6 +34,8 @@ typedef struct {
     double      safe_gain;      /* SAFE_DAMP: generalized force = -gain * joint velocity */
     int         verbose;
     const char *next_path;      /* -R: where the playground's next model waits for "reload" */
+    const char *payload_body;   /* -B: body that carries the "load" (NULL: no load, no down test) */
+    double      payload_min_z;  /* -B: below this height (m) the robot counts as down */
 } mjrt_config_t;
 
 typedef struct {
@@ -42,6 +44,27 @@ typedef struct {
     double   jitter_us_max;
     uint64_t hist[MJRT_HIST_BINS];
 } mjrt_stats_t;
+
+/* The stress test (env.c): what "load", "wind", "floor", "heat" and "motor" have set. */
+typedef struct {
+    int    body, wind_body;       /* payload body or -1; the body the wind pushes */
+    double load, ramp;            /* kg, kg/s */
+    double wind, wind_deg, gust, gust_x, wind_now;
+    int    floor;                 /* 0 dry, 1 wet, 2 ice */
+    double ambient;               /* C */
+    double temp[MJRT_MAX_U];      /* motor temperatures, C */
+    double scale[MJRT_MAX_U];     /* share of its torque a motor still gives */
+    int    hot[MJRT_MAX_U];       /* 0 normal, 1 torque limited, 2 nearly cut out (for events) */
+    int    up, down;              /* standing; went down and has not stood up since */
+} mjrt_env_t;
+
+/* drive.c */
+typedef struct {
+    double   v[3];                /* forward, left (m/s), turn (rad/s) */
+    double   left;                /* s until the walk command runs out */
+    double   low;                 /* s the robot may be low without having collapsed */
+    uint32_t action;              /* enum mjrt_action to deliver with the next reply */
+} mjrt_drive_t;
 
 /* Everything below is shared between the physics thread and the resource
  * manager threads and is protected by g.lock (a priority-inheriting mutex). */
@@ -65,6 +88,7 @@ typedef struct {
     int      ctl_silent;          /* consecutive ticks without any message (watchdog) */
     double   ctl_cmd[MJRT_MAX_U];
     uint32_t ctl_restarts;        /* connections after the first one */
+    int      ctl_drives;          /* it follows drive commands (MJRT_REQ_DRIVES) */
     uint32_t fault_pending;       /* enum mjrt_fault to deliver with the next reply */
 
     /* simulation control */
@@ -78,6 +102,9 @@ typedef struct {
 
     /* pushes from /dev/mujoco/<scene>/push/<body> */
     struct { int body; double f[3]; int ticks_left; } push[8];
+
+    mjrt_drive_t drive;           /* what the operator asks the robot to do */
+    mjrt_env_t env;               /* stress test: payload, wind, floor, motor heat */
 
     /* published state, copied by the physics thread after every step */
     uint64_t tick;
@@ -97,6 +124,23 @@ int  mjrt_reload(void);
 int  physics_start(void);
 void physics_apply_safe_action(void);
 
+/* env.c: the stress test. All but env_init() with g.lock held */
+int  env_init(void);
+int  env_command(const char *verb, char *const *arg, int narg);    /* an errno value */
+void env_limit_motors(mjData *d, double dt);
+void env_apply_wind(mjData *d, double dt);
+void env_after_step(const mjData *d, double dt);
+void env_on_reset(void);
+const char *env_floor_name(int kind);
+
+/* drive.c: walk, jump, sit. All with g.lock held */
+#define DRIVE_UNKNOWN (-1)
+#define DRIVE_QUIET   (-2)
+int  drive_command(const char *verb, char *const *arg, int narg);
+void drive_tick(double dt);
+int  drive_low(void);
+void drive_clear(void);
+
 /* resmgr.c */
 int  resmgr_start(void);
 
@@ -107,6 +151,7 @@ char *export_vector_text(int which, size_t *len);   /* 0 qpos, 1 qvel, 2 ctrl, 3
 char *export_info_text(size_t *len);
 char *export_stats_text(size_t *len);
 char *export_bodies_text(size_t *len);
+char *export_env_text(size_t *len);
 extern char  *g_model_json;
 extern size_t g_model_json_len;
 

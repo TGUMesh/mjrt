@@ -38,6 +38,7 @@
 #define MJRT_REQ_HAS_NOTE  0x2u   /* note[] holds a message for mjrt's event log */
 #define MJRT_REQ_HOLD      0x4u   /* no valid command: the controller asks for the safe action
                                      (ctl_lua does this while its Lua code has an error) */
+#define MJRT_REQ_DRIVES    0x8u   /* this controller follows drive[] and action below */
 
 /* reply status bits */
 #define MJRT_ST_SAFE       0x1u   /* mjrt is applying the safe action */
@@ -51,6 +52,21 @@ enum mjrt_fault {
     MJRT_FAULT_CRASH,     /* segfault: SLM must restart the process */
     MJRT_FAULT_ESCAPE,    /* try to open files / sockets: security policy must deny it */
 };
+
+/* what the operator asks for ("jump" on the cmd file, mjrt/drive.c); one-shot, like the faults */
+enum mjrt_action {
+    MJRT_ACT_NONE = 0,
+    MJRT_ACT_JUMP,
+    MJRT_ACT_SIT,
+    MJRT_ACT_LIE,
+    MJRT_ACT_STAND,
+    MJRT_ACT_WAVE,
+};
+
+/* the most a "walk" command can ask for: m/s forward, m/s sideways, rad/s */
+#define MJRT_DRIVE_VX    1.2
+#define MJRT_DRIVE_VY    0.4
+#define MJRT_DRIVE_TURN  1.5
 
 typedef struct {
     struct _io_msg hdr;               /* type=_IO_MSG, mgrid=MJRT_MGRID, subtype=MJRT_MSG_STEP */
@@ -67,7 +83,8 @@ typedef struct {
     uint32_t status;                  /* MJRT_ST_* */
     uint32_t fault;                   /* enum mjrt_fault, one-shot */
     uint32_t nq, nv, nu, nsensordata;
-    uint32_t reserved;
+    uint32_t action;                  /* enum mjrt_action, one-shot */
+    double   drive[3];                /* speed asked for: forward, left (m/s), turn (rad/s) */
     double   qpos[MJRT_MAX_Q];
     double   qvel[MJRT_MAX_V];
     double   sensordata[MJRT_MAX_S];

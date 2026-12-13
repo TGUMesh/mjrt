@@ -14,7 +14,7 @@ Draft kept in the mjrt repository (docs/codelab/). Before opening the PR to qnx/
 (as markdown/mujoco-realtime-qnx/mujoco-realtime-qnx.md):
   - make github.com/TGUMesh/mjrt public, and replace AUTHOR-NAME with the author;
   - set "published" to the day the PR is opened;
-  - add the screenshots (viewer.png, playground.png, profiler.png) next to this file and
+  - add the screenshots (viewer.png, dog.png, stress.png, playground.png, profiler.png) next to this file and
     fill in the "Screenshot" lines;
   - check every command against a fresh run.
 -->
@@ -394,6 +394,64 @@ slog2info | grep -i "safe action\|watchdog"
 
 Back on the PC, `scripts/demo.sh` runs this whole sequence on both scenes, through mjweb's HTTP
 API.
+
+---
+
+## Drive the robot dog
+Duration: 3:00
+
+In the viewer's Quadruped tab, hold W A S D or the arrow keys: the robot walks and turns. **J** makes it
+jump, **F** switches to the fast trot, and the **Drive** panel has the rest. The same from the QNX shell:
+
+```sh
+echo "walk 0.5" > /dev/mujoco/quadruped/cmd           # forward, m/s
+echo "jump" > /dev/mujoco/quadruped/cmd               # a leap, as it is walking
+echo "walk 0.3 0 0.8" > /dev/mujoco/quadruped/cmd     # a curve: forward, sideways, turn (rad/s)
+echo "stop" > /dev/mujoco/quadruped/cmd
+echo "sit" > /dev/mujoco/quadruped/cmd                # also: wave, lie, stand
+```
+
+![The robot dog in mid-jump, all four feet off the ground](dog.png)
+
+mjrt only hands the command to the controller, with the next state. The controller decides how to
+push against the floor, 500 times a second. Kill it in the middle of a walk: mjrt's safe action
+catches the robot, SLM starts a new controller, and that one stands up and waits for orders.
+
+---
+
+## Find the breaking point
+Duration: 5:00
+
+Faults break the controller. Now leave the controller alone and break its world. In the viewer's
+**Stress test** panel, press **Add weight until it breaks**, or use the QNX shell:
+
+```sh
+echo "load ramp 0.5" > /dev/mujoco/quadruped/cmd      # 0.5 kg more every second
+cat /dev/mujoco/quadruped/env                         # load, wind, floor, motor temperatures
+cat /dev/mujoco/quadruped/events                      # at about 19 kg: breaking point: held ..., down at ...
+```
+
+![About 20 kg of plates on the quadruped's back; its hind legs have given way](stress.png)
+
+Nothing is scripted here. mjrt adds real mass to the torso, but the controller's own model of the
+robot doesn't know about it. The robot leans back, the hind legs carry more and more of the load,
+and at some point they fold.
+
+Start over, then try the rest:
+
+```sh
+echo "env clear" > /dev/mujoco/quadruped/cmd; echo "reset" > /dev/mujoco/quadruped/cmd
+echo "storm" > /dev/mujoco/quadruped/cmd              # it stands
+echo "floor ice" > /dev/mujoco/quadruped/cmd
+echo "wind 25 90 0.5" > /dev/mujoco/quadruped/cmd     # it slides away, upright
+```
+
+Two questions to explore:
+
+- Put 16 kg on it at `heat 25`, then at `heat 45`, and wait three minutes each time. Why does only
+  one of them hold? (Watch the knees in `env`.)
+- How would you change `ctl_quadruped.c` so that it notices the load? It knows the torque it sends
+  and the height it gets.
 
 ---
 

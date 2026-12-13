@@ -10,7 +10,7 @@ viewer, SLM) works through the `/dev/mujoco` resource manager.
 |---|---|---|---|---|
 | `mjrt -n quadruped`, `mjrt -n cartpole` | root (`mjrt_t`) | physics thread `SCHED_FIFO` 40, pinned to CPU 1; resource-manager threads at their clients' priority | physics + a pool of 2–8 resmgr threads | Steps MuJoCo, owns `/dev/mujoco/<scene>` |
 | `mjrt -n playground -R …` | root (`mjrt_t`) | the same, pinned to CPU 2 | the same | The same for the Playground's model, which `reload` can replace |
-| `ctl_quadruped` | `user1` (`ctl_t`, then the run type) | `SCHED_FIFO` 35, CPU 1 | 1 | Stance controller; links MuJoCo for its own model of the robot |
+| `ctl_quadruped` | `user1` (`ctl_t`, then the run type) | `SCHED_FIFO` 35, CPU 1 | 1 | Quadruped controller; links MuJoCo for its own model of the robot |
 | `ctl_policy` | `user1` (`ctl_t`, then the run type) | `SCHED_FIFO` 35, CPU 1 | 1 | Neural swing-up policy in plain C |
 | `ctl_lua` | `user1` (`ctl_t`, then the run type) | `SCHED_FIFO` 35, CPU 2 | 1 | Runs the Playground's Lua code in a sandbox |
 | `mjweb` | `qnxuser` (`mjweb_t`) | normal priority | 1 (`poll()` loop) | Serves the viewer, `/api`, Server-Sent Events; takes Playground uploads from `127.0.0.1` |
@@ -30,10 +30,12 @@ The physics thread blocks in `MsgReceivePulse()` on a private channel. A `timer_
    more than `-M` (3) missed ticks in a row, after a rejected command, or with no controller
    connected, mjrt writes the scene's **safe action** instead: joint damping for the quadruped, a
    cart brake for the cart-pole. Every transition into or out of safe action is an event.
+   Then each motor delivers what it can: a hot or broken one less than the command
+   (see [The stress test](#the-stress-test)).
 2. **Watchdog.** A controller that has sent nothing for `-W` (250) ms is killed with `SIGKILL`;
    SLM restarts it.
-3. **Pushes.** Forces requested through `push/<body>` are applied to `d->xfrc_applied` for their
-   duration.
+3. **Pushes.** Forces requested through `push/<body>` are added to `d->xfrc_applied` for their
+   duration, and so is the stress test's wind.
 4. **`mj_step()`.** MuJoCo advances the model by one timestep. It works in the `mjData` arena
    allocated at startup, so stepping does not call `malloc()`.
 5. **Publish.** `qpos`, `qvel`, `ctrl`, sensors and body poses are copied into a snapshot. Readers
@@ -94,7 +96,8 @@ to copy a snapshot, it runs at the physics thread's priority until it lets go.
 | `stats` | r | Our loop's statistics: tick time, overruns, pulse timing histogram, missed and rejected commands, safe action, watchdog kills, restarts |
 | `events` | r | The event log (also in `slog2info`) |
 | `bodies` | r | Body names, for `push/` |
-| `cmd` | w | `reset [key]`, `pause`, `resume`, `safe on/off`, `stats reset`, `fault kill/hang/nan/crash/escape/clear` |
+| `env` | r | The stress test: load, wind, floor, air and motor temperatures |
+| `cmd` | w | `reset [key]`, `pause`, `resume`, `safe on/off`, `stats reset`, `fault kill/hang/nan/crash/escape/clear`; driving: `walk <vx> [vy] [turn] [seconds]`, `stop`, `jump`, `sit`, `lie`, `stand`, `wave`; the stress test's `load`, `wind`, `floor`, `heat`, `motor`, `storm`, `env clear` |
 | `push/<body>` | w | `fx fy fz [ms]`: a force on that body, 100 ms by default |
 | `ctl` | rw | The controller connection: open read/write, then `MsgSend()` |
 
@@ -115,6 +118,64 @@ permissions. Without a policy mjrt falls back to `resmgr_attach()`.
 Fault requests reach the controller in its next reply, so they hit it mid-loop, just as real bugs
 would.
 
+## The stress test
+
+[`mjrt/env.c`](../mjrt/env.c) changes the robot's world while it runs. The controller is not told:
+the quadruped's keeps using its own, unloaded model of the robot.
+
+- **Load.** `load <kg>` puts steel plates on the payload body (`-B torso:0.27`). The body's mass,
+  centre of mass and inertia are combined with the plates' (parallel axes, then `mju_eig3()` for
+  the new principal axes), and `mj_setConst()` updates the derived constants in a scratch `mjData`,
+  so the running state is untouched. This happens only when the load changes. `load ramp <kg/s>`
+  adds weight every 0.25 s until the robot goes down, and logs the breaking point.
+- **Down.** The payload body below the height given with `-B`, or tilted by more than about 25°,
+  for 0.3 s. At 0.27 m the quadruped's hind legs have given way. A robot that sinks because mjrt
+  applies the safe action does not count.
+- **Wind.** Drag `½ρC_dAv²` on the payload body's box and its load, from the side facing the wind.
+  The speed gusts (an Ornstein-Uhlenbeck process with a fixed seed), falls off near the ground (a
+  log profile), and is relative to the moving body. The legs' drag is left out.
+- **Floor.** MuJoCo uses the larger friction of two touching geoms, so `wet` (0.5) and `ice` (0.1)
+  cap the sliding friction of all of them. No water is simulated.
+- **Heat.** Each torque motor has a first-order temperature: heating with torque squared, cooling
+  towards the air with a 60 s time constant. A third of full torque for ever settles 65 K above the
+  air. The torque limit falls from 100% at 90 °C to zero at 130 °C. These constants are
+  illustrative, not a datasheet's.
+
+`env clear` restores the model's original values exactly. `reset` keeps the conditions but starts
+with a cool robot. [`host/mjrt_ref/env.py`](../host/mjrt_ref/env.py) is the same in Python: the
+mock runs it, and [`host/stress_map.py`](../host/stress_map.py) finds where the robot gives way.
+
+## Driving the quadruped
+
+[`mjrt/drive.c`](../mjrt/drive.c) takes the commands and moves nothing itself:
+
+- A controller says that it can be driven with a flag in its messages (`MJRT_REQ_DRIVES`). For
+  any other controller, `walk` and the rest fail with `ENOTSUP` (HTTP 501).
+- The wanted speed is in every reply (`drive[3]`: forward, left, turn). The other commands
+  (`action`) come once, with the next reply, as the injected faults do.
+- `walk` with a time limit runs out by itself, in simulated time. That is the dead-man's switch:
+  the viewer asks for 1 s and renews it every 0.3 s while a key is down.
+- A reset clears the command, and so does a controller that disconnects. The one SLM starts next
+  stands and waits for orders.
+- A robot told to sit or lie down has not collapsed: the stress test's "down" is suspended in a
+  pose, and for 3 s while it gets up or jumps.
+
+The controller decides how to do it ([`controllers/ctl_quadruped.c`](../controllers/ctl_quadruped.c);
+the same in Python: [`host/mjrt_ref/quadruped.py`](../host/mjrt_ref/quadruped.py)):
+
+- **Walk.** A trot with a 0.4 s cycle. Each tick it computes the force and moment the body needs
+  to stay level, at 0.30 m and at the commanded speed, and shares them among the feet on the
+  floor (least squares, then `Jᵀ f`, inside a friction cone). Swinging feet are pulled along an
+  arc to where the next step should land: under the hip, half a stance ahead, and further if the
+  robot is faster than it should be. Bounded integrals learn a load and a speed error. To stop,
+  it makes two steps in place and fades into the stand controller.
+- **Jump.** Crouch, then push off with constant acceleration to the speed that raises the body by
+  another 0.25 m. Up to take-off it holds the angular momentum of the whole robot (`mj_subtreeVel`)
+  at zero, the legs' share included: what spins at take-off keeps spinning in the air. Then it
+  tucks its legs, stretches them out again, absorbs the landing and walks on.
+- **Limits.** It looks only at the robot's own state. It assumes a grippy floor, so it slips on
+  ice, and a robot that has fallen over says so and needs a `reset`.
+
 ## The controllers
 
 - **Quadruped** ([`controllers/ctl_quadruped.c`](../controllers/ctl_quadruped.c)): keeps its own
@@ -122,7 +183,8 @@ would.
   evaluates the dynamics with MuJoCo, then computes feed-forward torques: the bias forces
   (`qfrc_bias`: gravity and Coriolis), minus `Jᵀ f` for each stance foot carrying its share of the
   weight. PD feedback tracks a posture ramped from wherever the robot is to standing, so the
-  robot gets up smoothly after start-up, resets and safe stops.
+  robot gets up smoothly after start-up, resets and safe stops. That is how it stands; for
+  walking and jumping see [above](#driving-the-quadruped).
 - **Cart-pole** ([`controllers/ctl_policy.c`](../controllers/ctl_policy.c)): a small tanh network
   whose weights are compiled in ([`controllers/policy_weights.h`](../controllers/policy_weights.h)),
   trained on a laptop with the cross-entropy method in MuJoCo's Python bindings

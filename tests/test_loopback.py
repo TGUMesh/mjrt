@@ -49,10 +49,12 @@ def c_path(model: pathlib.Path) -> str:
 
 
 def run_c(prog: str, model: pathlib.Path, key: str, seconds: float, push: str | None = None,
-          trace: pathlib.Path | None = None, args: tuple = ()) -> dict:
+          trace: pathlib.Path | None = None, args: tuple = (), drive: str | None = None) -> dict:
     env = {"LOOPBACK_MODEL": c_path(model), "LOOPBACK_KEY": key, "LOOPBACK_SECONDS": str(seconds)}
     if push:
         env["LOOPBACK_PUSH"] = push
+    if drive:
+        env["LOOPBACK_DRIVE"] = drive
     if not SSH:
         if trace:
             env["LOOPBACK_TRACE"] = str(trace)
@@ -131,6 +133,62 @@ def test_quadruped_push_matches_reference(nkg, deg):
         np.testing.assert_allclose(c["qpos"], py, atol=1e-6)
     else:
         assert not standing(c["qpos"]), "10 N/kg sideways is past the controller's envelope"
+
+
+# What the operator asks for (LOOPBACK_DRIVE), how long, and which way the robot should end up.
+DRIVES = {
+    "walk and stop": ([(2, (1.0, 0, 0)), (5, (0, 0, 0))], 7.0),
+    "backwards and sideways": ([(2, (-0.6, 0, 0)), (4, (0, 0.4, 0)), (6, (0, 0, 0))], 8.0),
+    "a curve": ([(2, (0.6, 0, 1.0)), (6, (0, 0, 0))], 8.0),
+    "jump": ([(2, "jump")], 5.0),
+    "jump while walking": ([(2, (1.0, 0, 0)), (4, "jump"), (7, (0, 0, 0))], 9.0),
+    "sit, wave, lie, stand": ([(2, "sit"), (4, "wave"), (10, "lie"), (12, "stand")], 15.0),
+}
+
+
+def python_drive(script, seconds: float):
+    """The same on the Python reference: the trajectory of qpos."""
+    m = mujoco.MjModel.from_xml_path(str(QUAD))
+    d = mujoco.MjData(m)
+    mujoco.mj_resetDataKeyframe(m, d, m.key("stand").id)
+    mujoco.mj_forward(m, d)
+    ctl = qr.QuadrupedController(m)
+    todo, speed, rows = list(script), (0.0, 0.0, 0.0), [(d.time, *d.qpos)]
+    for _ in range(int(round(seconds / m.opt.timestep))):
+        action = 0
+        while todo and todo[0][0] <= d.time + 1e-9:
+            _, what = todo.pop(0)
+            if isinstance(what, str):
+                action = qr.ACTIONS[what]
+            else:
+                speed = what
+        d.ctrl[:] = ctl(d.time, d.qpos, d.qvel, speed, action)
+        mujoco.mj_step(m, d)
+        rows.append((d.time, *d.qpos))
+    return np.array(rows)
+
+
+@pytest.mark.parametrize("name", DRIVES)
+def test_quadruped_drives_like_the_reference(name, tmp_path):
+    """Walking, jumping and the poses: the C controller does what the Python reference does."""
+    script, seconds = DRIVES[name]
+    text = ";".join(f"{t} {w}" if isinstance(w, str) else f"{t} {w[0]} {w[1]} {w[2]}" for t, w in script)
+    trace = tmp_path / "drive.csv"
+    run_c("loopback_quadruped", QUAD, "stand", seconds, trace=trace, args=("-m", c_path(QUAD)), drive=text)
+    c, py = np.loadtxt(trace, delimiter=","), python_drive(script, seconds)
+    assert standing(c[-1, 1:]), c[-1, 1:8]
+    x, y, z = c[-1, 1:4]
+    if name == "walk and stop":
+        assert 2.5 < x < 3.3 and abs(y) < 0.1, (x, y)
+    elif name == "backwards and sideways":
+        assert x < -0.8 and y > 0.5, (x, y)
+    elif name.startswith("jump"):
+        assert c[:, 3].max() > 0.45, "the body should rise 15 cm above standing height"
+    elif name.startswith("sit"):
+        assert c[:, 3].min() < 0.15, "it never lay down"
+    # Feet landing on a floor amplify rounding differences, so this is wider than for standing.
+    assert c.shape == py.shape
+    assert np.max(np.abs(c[:, 1:4] - py[:, 1:4])) < 0.02
 
 
 # ------------------------------------------------------------------ cart-pole

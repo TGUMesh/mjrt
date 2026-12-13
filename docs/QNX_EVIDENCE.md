@@ -49,56 +49,56 @@ image", which need an image built with a security policy; the results are in
 
 | API | Called in |
 |---|---|
-| `ChannelCreate` | [`mjrt/physics.c`](../mjrt/physics.c#L257) `physics_main()` |
-| `ConnectAttach` | [`mjrt/physics.c`](../mjrt/physics.c#L258) `physics_main()` |
-| `MsgReceivePulse` | [`mjrt/physics.c`](../mjrt/physics.c#L282) `physics_main()` |
+| `ChannelCreate` | [`mjrt/physics.c`](../mjrt/physics.c#L276) `physics_main()` |
+| `ConnectAttach` | [`mjrt/physics.c`](../mjrt/physics.c#L277) `physics_main()` |
+| `MsgReceivePulse` | [`mjrt/physics.c`](../mjrt/physics.c#L301) `physics_main()` |
 | `MsgSend` | [`controllers/ctl_common.c`](../controllers/ctl_common.c#L110) `ctl_open()`<br>[`controllers/ctl_common.c`](../controllers/ctl_common.c#L144) `ctl_step()`<br>[`controllers/ctl_common.c`](../controllers/ctl_common.c#L159) `ctl_hold()` |
-| `MsgReply` | [`mjrt/physics.c`](../mjrt/physics.c#L129) `reply_to_controller()`<br>[`mjrt/resmgr.c`](../mjrt/resmgr.c#L226) `read_dir()` |
-| `MsgError` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L507) `mj_unblock()` |
-| `_RESMGR_NOREPLY` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L228) `read_dir()`<br>[`mjrt/resmgr.c`](../mjrt/resmgr.c#L492) `mj_msg()`<br>[`mjrt/resmgr.c`](../mjrt/resmgr.c#L508) `mj_unblock()` |
+| `MsgReply` | [`mjrt/physics.c`](../mjrt/physics.c#L134) `reply_to_controller()`<br>[`mjrt/resmgr.c`](../mjrt/resmgr.c#L231) `read_dir()` |
+| `MsgError` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L525) `mj_unblock()` |
+| `_RESMGR_NOREPLY` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L233) `read_dir()`<br>[`mjrt/resmgr.c`](../mjrt/resmgr.c#L510) `mj_msg()`<br>[`mjrt/resmgr.c`](../mjrt/resmgr.c#L526) `mj_unblock()` |
 
 ### Timers and pulses
 
 | API | Called in |
 |---|---|
-| `timer_create` | [`mjrt/physics.c`](../mjrt/physics.c#L264) `physics_main()` |
-| `timer_settime` | [`mjrt/physics.c`](../mjrt/physics.c#L274) `physics_main()` |
-| `SIGEV_PULSE_INIT` | [`mjrt/physics.c`](../mjrt/physics.c#L263) `physics_main()` |
+| `timer_create` | [`mjrt/physics.c`](../mjrt/physics.c#L283) `physics_main()` |
+| `timer_settime` | [`mjrt/physics.c`](../mjrt/physics.c#L293) `physics_main()` |
+| `SIGEV_PULSE_INIT` | [`mjrt/physics.c`](../mjrt/physics.c#L282) `physics_main()` |
 
 ### Scheduling, CPU and memory
 
 | API | Called in |
 |---|---|
-| `pthread_attr_setschedpolicy` | [`mjrt/physics.c`](../mjrt/physics.c#L308) `physics_start()` |
+| `pthread_attr_setschedpolicy` | [`mjrt/physics.c`](../mjrt/physics.c#L327) `physics_start()` |
 | `pthread_setschedparam` | [`controllers/ctl_common.c`](../controllers/ctl_common.c#L36) `ctl_rt_setup()` |
-| `ThreadCtl` | [`controllers/ctl_common.c`](../controllers/ctl_common.c#L40) `ctl_rt_setup()`<br>[`mjrt/physics.c`](../mjrt/physics.c#L252) `physics_main()` |
-| `pthread_mutexattr_setprotocol` | [`mjrt/main.c`](../mjrt/main.c#L262) `main()` |
-| `mlockall` | [`controllers/ctl_common.c`](../controllers/ctl_common.c#L43) `ctl_rt_setup()`<br>[`mjrt/main.c`](../mjrt/main.c#L271) `main()` |
+| `ThreadCtl` | [`controllers/ctl_common.c`](../controllers/ctl_common.c#L40) `ctl_rt_setup()`<br>[`mjrt/physics.c`](../mjrt/physics.c#L271) `physics_main()` |
+| `pthread_mutexattr_setprotocol` | [`mjrt/main.c`](../mjrt/main.c#L277) `main()` |
+| `mlockall` | [`controllers/ctl_common.c`](../controllers/ctl_common.c#L43) `ctl_rt_setup()`<br>[`mjrt/main.c`](../mjrt/main.c#L286) `main()` |
 
 ### Time
 
 | API | Called in |
 |---|---|
-| `ClockCycles` | [`controllers/ctl_common.c`](../controllers/ctl_common.c#L221) `ctl_compute_begin()`<br>[`controllers/ctl_common.c`](../controllers/ctl_common.c#L226) `ctl_compute_end()`<br>[`mjrt/physics.c`](../mjrt/physics.c#L138) `tick()` |
-| `SYSPAGE_ENTRY` | [`controllers/ctl_common.c`](../controllers/ctl_common.c#L86) `ctl_open()`<br>[`mjrt/export.c`](../mjrt/export.c#L263) `export_info_text()`<br>[`mjrt/physics.c`](../mjrt/physics.c#L302) `physics_start()` |
+| `ClockCycles` | [`controllers/ctl_common.c`](../controllers/ctl_common.c#L221) `ctl_compute_begin()`<br>[`controllers/ctl_common.c`](../controllers/ctl_common.c#L226) `ctl_compute_end()`<br>[`mjrt/physics.c`](../mjrt/physics.c#L143) `tick()` |
+| `SYSPAGE_ENTRY` | [`controllers/ctl_common.c`](../controllers/ctl_common.c#L86) `ctl_open()`<br>[`mjrt/export.c`](../mjrt/export.c#L275) `export_info_text()`<br>[`mjrt/physics.c`](../mjrt/physics.c#L321) `physics_start()` |
 
 ### Resource manager
 
 | API | Called in |
 |---|---|
-| `dispatch_create_channel` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L547) `resmgr_start()` |
-| `secpol_resmgr_attach` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L579) `resmgr_start()` |
-| `resmgr_attach` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L585) `resmgr_start()` |
-| `iofunc_func_init` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L556) `resmgr_start()` |
-| `iofunc_attr_init` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L564) `resmgr_start()` |
-| `iofunc_open` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L140) `mj_open()` |
-| `iofunc_ocb_attach` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L148) `mj_open()` |
-| `iofunc_ocb_detach` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L532) `mj_close_ocb()` |
-| `iofunc_read_verify` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L267) `mj_read()` |
-| `iofunc_write_verify` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L406) `mj_write()` |
-| `iofunc_unblock_default` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L510) `mj_unblock()` |
-| `thread_pool_create` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L608) `resmgr_start()` |
-| `thread_pool_start` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L609) `resmgr_start()` |
+| `dispatch_create_channel` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L566) `resmgr_start()` |
+| `secpol_resmgr_attach` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L598) `resmgr_start()` |
+| `resmgr_attach` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L604) `resmgr_start()` |
+| `iofunc_func_init` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L575) `resmgr_start()` |
+| `iofunc_attr_init` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L583) `resmgr_start()` |
+| `iofunc_open` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L143) `mj_open()` |
+| `iofunc_ocb_attach` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L151) `mj_open()` |
+| `iofunc_ocb_detach` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L551) `mj_close_ocb()` |
+| `iofunc_read_verify` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L273) `mj_read()` |
+| `iofunc_write_verify` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L423) `mj_write()` |
+| `iofunc_unblock_default` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L528) `mj_unblock()` |
+| `thread_pool_create` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L627) `resmgr_start()` |
+| `thread_pool_start` | [`mjrt/resmgr.c`](../mjrt/resmgr.c#L628) `resmgr_start()` |
 
 ### Security policies
 
@@ -117,14 +117,14 @@ image", which need an image built with a security policy; the results are in
 
 | API | Called in |
 |---|---|
-| `trace_logi` | [`controllers/ctl_common.c`](../controllers/ctl_common.c#L220) `ctl_compute_begin()`<br>[`controllers/ctl_common.c`](../controllers/ctl_common.c#L227) `ctl_compute_end()`<br>[`mjrt/physics.c`](../mjrt/physics.c#L142) `tick()`<br>[`mjrt/resmgr.c`](../mjrt/resmgr.c#L485) `mj_msg()` |
+| `trace_logi` | [`controllers/ctl_common.c`](../controllers/ctl_common.c#L220) `ctl_compute_begin()`<br>[`controllers/ctl_common.c`](../controllers/ctl_common.c#L227) `ctl_compute_end()`<br>[`mjrt/physics.c`](../mjrt/physics.c#L147) `tick()`<br>[`mjrt/resmgr.c`](../mjrt/resmgr.c#L503) `mj_msg()` |
 | `trace_logf` | [`mjrt/events.c`](../mjrt/events.c#L69) `event()` |
 
 ### Supervision
 
 | API | Called in |
 |---|---|
-| `kill` | [`mjrt/physics.c`](../mjrt/physics.c#L195) `tick()`<br>[`mjrt/resmgr.c`](../mjrt/resmgr.c#L345) `do_command()` |
+| `kill` | [`mjrt/physics.c`](../mjrt/physics.c#L200) `tick()`<br>[`mjrt/resmgr.c`](../mjrt/resmgr.c#L356) `do_command()` |
 
 <!-- END GENERATED -->
 

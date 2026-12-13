@@ -63,6 +63,17 @@ function makeHitProxy(g: Geom): THREE.Mesh | null {
   return proxy;
 }
 
+// The stress test's load: steel plates of 5 kg, the size mjrt gives them (mjrt/env.c).
+const PLATE_KG = 5;
+const PLATE = { hx: 0.15, hy: 0.09, mPerKg: 1 / (7850 * 0.5 * 4 * 0.15 * 0.09) };
+const STREAKS = 140;
+const FLOOR_LOOK = {
+  dry: { color: 0x11141a, roughness: 0.92 },
+  wet: { color: 0x0a1524, roughness: 0.46 },
+  ice: { color: 0x2c4352, roughness: 0.55 },
+};
+const HOT = new THREE.Color(0xff2a12);
+
 function disposeTree(o: THREE.Object3D) {
   o.traverse((x) => {
     const m = x as THREE.Mesh;
@@ -97,6 +108,18 @@ export class View3D {
   };
   private dragArrow = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 0.1, ACCENT);
   private flashes: { arrow: THREE.ArrowHelper; t0: number }[] = [];
+  private floorMat?: THREE.MeshStandardMaterial;
+  private floorLook = '';
+  private plates = new THREE.Group();
+  private platesKg = 0;
+  private seat = 0;
+  private wind = new THREE.LineSegments(
+    new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(STREAKS * 6), 3)),
+    new THREE.LineBasicMaterial({ color: 0xcfe2f6, transparent: true, opacity: 0, depthWrite: false }),
+  );
+  private streaks = Array.from({ length: STREAKS }, () => new THREE.Vector3(
+    Math.random() * 4 - 2, Math.random() * 4 - 2, 0.03 + Math.random() * 0.9));
+  private lastFrame = 0;
   private latest?: State;
   private appliedTick = -1;
   private tmp = new THREE.Vector3();
@@ -143,7 +166,9 @@ export class View3D {
     this.scene.add(hemi, rim, this.sun, this.sunTarget, this.root, this.floor);
 
     this.dragArrow.visible = false;
-    this.scene.add(this.dragArrow);
+    this.wind.frustumCulled = false;
+    this.wind.visible = false;
+    this.scene.add(this.dragArrow, this.wind);
 
     stage.addEventListener('pointerdown', this.onDown, { capture: true });
     window.addEventListener('pointermove', this.onMove);
@@ -177,6 +202,8 @@ export class View3D {
       this.subtreeMass[model.bodies[i].parent] += this.subtreeMass[i];
     }
 
+    this.plates = new THREE.Group();
+    this.platesKg = 0;
     let floorZ = 0;
     for (const g of model.geoms) {
       if (g.group > 2) continue;              // MuJoCo shows groups 0-2 by default
@@ -227,6 +254,8 @@ export class View3D {
       new THREE.MeshStandardMaterial({ color: 0x11141a, roughness: 0.92, metalness: 0 }),
     );
     plane.receiveShadow = true;
+    this.floorMat = plane.material;
+    this.floorLook = '';
     const grid = new THREE.GridHelper(40, 80, 0x2c3340, 0x1d222b);
     grid.rotation.x = Math.PI / 2;            // GridHelper lies in xz; MuJoCo's floor is xy
     grid.position.z = 0.0008;
@@ -236,6 +265,76 @@ export class View3D {
     gm.depthWrite = false;
     this.floor.position.z = z;
     this.floor.add(plane, grid);
+  }
+
+  /** The stress test: plates on the robot's back, the floor's look, hot motors. */
+  private applyEnv(s: State) {
+    const e = s.env;
+    if (!e) return;
+    if (e.floor !== this.floorLook && this.floorMat) {
+      this.floorLook = e.floor;
+      this.floorMat.color.setHex(FLOOR_LOOK[e.floor].color);
+      this.floorMat.roughness = FLOOR_LOOK[e.floor].roughness;
+    }
+    if (e.payload > 0 && e.load !== this.platesKg) this.buildPlates(e.payload, e.load);
+    const bodyOf = this.meta?.motorBody;
+    if (!bodyOf) return;
+    e.motor_c.forEach((t, i) => {
+      const k = Math.min(1, Math.max(0, (t - 50) / 60));     // from 50 C, fully red at 110 C
+      for (const m of this.bodyMeshes[bodyOf(i)] ?? []) {
+        const base = (m.userData.base ??= (m.material as THREE.MeshStandardMaterial).color.clone()) as THREE.Color;
+        (m.material as THREE.MeshStandardMaterial).color.lerpColors(base, HOT, k);
+      }
+    });
+  }
+
+  private buildPlates(body: number, kg: number) {
+    if (this.plates.parent !== this.bodies[body]) {
+      this.bodies[body].add(this.plates);
+      const g = this.bodyMeshes[body][0];                    // mjrt stacks on the body's first geom
+      g.geometry.computeBoundingBox();
+      this.seat = g.position.z + g.geometry.boundingBox!.max.z;
+    }
+    disposeTree(this.plates);
+    this.plates.clear();
+    this.platesKg = kg;
+    for (let i = 0; i * PLATE_KG < kg; i++) {
+      const h = Math.min(PLATE_KG, kg - i * PLATE_KG) * PLATE.mPerKg;
+      const gap = Math.min(0.0025, h / 4);
+      const plate = new THREE.Mesh(
+        new THREE.BoxGeometry(2 * PLATE.hx, 2 * PLATE.hy, h - gap),
+        new THREE.MeshStandardMaterial({ color: i % 2 ? 0xd9a21b : 0xf0b92c, roughness: 0.42, metalness: 0.35 }),
+      );
+      plate.position.z = this.seat + i * PLATE_KG * PLATE.mPerKg + h / 2;
+      plate.castShadow = plate.receiveShadow = true;
+      this.plates.add(plate);
+    }
+  }
+
+  /** Streaks that drift with the wind around the robot. Drawn, not simulated. */
+  private updateWind(now: number) {
+    const dt = Math.min(0.1, (now - this.lastFrame) / 1000);
+    this.lastFrame = now;
+    const e = this.latest?.env;
+    const v = e && !this.latest?.paused ? e.wind_now : 0;
+    this.wind.visible = !!e && e.wind > 0;
+    if (!this.wind.visible || !e) return;
+    const a = (e.wind_deg * Math.PI) / 180;
+    const c = Math.cos(a);
+    const s = Math.sin(a);
+    const len = 0.02 + v * 0.016;
+    const o = this.controls.target;
+    const p = this.wind.geometry.getAttribute('position') as THREE.BufferAttribute;
+    this.streaks.forEach((q, i) => {
+      q.x += c * v * dt * 0.5;                               // half speed: full speed is a blur
+      q.y += s * v * dt * 0.5;
+      q.x = ((((q.x + 2) % 4) + 4) % 4) - 2;
+      q.y = ((((q.y + 2) % 4) + 4) % 4) - 2;
+      p.setXYZ(2 * i, o.x + q.x, o.y + q.y, q.z);
+      p.setXYZ(2 * i + 1, o.x + q.x - c * len, o.y + q.y - s * len, q.z);
+    });
+    p.needsUpdate = true;
+    (this.wind.material as THREE.LineBasicMaterial).opacity = Math.min(0.75, 0.12 + v * 0.022);
   }
 
   private resize() {
@@ -256,11 +355,19 @@ export class View3D {
         g.quaternion.set(s.xquat[4 * b + 1], s.xquat[4 * b + 2], s.xquat[4 * b + 3], s.xquat[4 * b]);
       }
       this.appliedTick = s.tick;
+      this.applyEnv(s);
     }
+    this.updateWind(now);
+    // the robot can slide away on ice: the floor comes along, in whole grid squares
+    this.floor.position.x = Math.round(this.controls.target.x);
+    this.floor.position.y = Math.round(this.controls.target.y);
     if (this.followBody > 0 && !this.drag) {
       const p = this.bodies[this.followBody].position;
       const t = this.controls.target;
-      this.tmp.set((p.x - t.x) * 0.05, (p.y - t.y) * 0.05, 0);
+      // ease after the robot, but never let it get more than 0.3 m ahead (it can skate on ice)
+      const gap = Math.hypot(p.x - t.x, p.y - t.y);
+      const k = Math.max(0.05, 1 - 0.3 / Math.max(gap, 1e-6));
+      this.tmp.set((p.x - t.x) * k, (p.y - t.y) * k, 0);
       t.add(this.tmp);
       this.camera.position.add(this.tmp);
     }

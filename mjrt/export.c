@@ -139,10 +139,11 @@ typedef struct {
     uint64_t tick;
     double   time;
     uint32_t epoch;
-    int      safe, forced, paused, ctl_open, ctl_missed;
+    int      safe, forced, paused, ctl_open, ctl_missed, ctl_drives;
     pid_t    ctl_pid;
     uint32_t ctl_restarts;
     mjrt_stats_t st;
+    mjrt_env_t env;
     double   qpos[MJRT_MAX_Q], qvel[MJRT_MAX_V], ctrl[MJRT_MAX_U], sensor[MJRT_MAX_S];
     double  *xpos, *xquat;
 } snap_t;
@@ -159,9 +160,11 @@ static void take_snapshot(snap_t *s)
     s->paused = g.paused;
     s->ctl_open = g.ctl_open;
     s->ctl_missed = g.ctl_missed;
+    s->ctl_drives = g.ctl_drives;
     s->ctl_pid = g.ctl_pid;
     s->ctl_restarts = g.ctl_restarts;
     s->st = g.stats;
+    s->env = g.env;
     memcpy(s->qpos, g.s_qpos, sizeof(double) * (size_t)g.nq);
     memcpy(s->qvel, g.s_qvel, sizeof(double) * (size_t)g.nv);
     memcpy(s->ctrl, g.s_ctrl, sizeof(double) * (size_t)g.nu);
@@ -199,8 +202,8 @@ char *export_state_json(size_t *len)
 
     sb_printf(&s, "{\"scene\":\"%s\",\"tick\":%llu,\"t\":%.4f,\"epoch\":%u,\"safe\":%d,\"forced\":%d,\"paused\":%d,",
               g.cfg.scene, (unsigned long long)sn.tick, sn.time, sn.epoch, sn.safe, sn.forced, sn.paused);
-    sb_printf(&s, "\"ctl\":{\"connected\":%d,\"pid\":%d,\"restarts\":%u,\"missed\":%d},",
-              sn.ctl_open, (int)sn.ctl_pid, sn.ctl_restarts, sn.ctl_missed);
+    sb_printf(&s, "\"ctl\":{\"connected\":%d,\"pid\":%d,\"restarts\":%u,\"missed\":%d,\"drives\":%d},",
+              sn.ctl_open, (int)sn.ctl_pid, sn.ctl_restarts, sn.ctl_missed, sn.ctl_drives);
     sb_printf(&s, "\"stats\":{\"rate_hz\":%.1f,\"ticks\":%llu,\"overruns\":%llu,\"missed\":%llu,\"rejected\":%llu,"
                   "\"safe_engaged\":%llu,\"watchdog_kills\":%llu,\"step_us\":[%.1f,%.1f,%.1f],\"jitter_us_max\":%.1f,\"hist\":[",
               g.cfg.rate_hz, (unsigned long long)sn.st.ticks, (unsigned long long)sn.st.overruns,
@@ -220,6 +223,15 @@ char *export_state_json(size_t *len)
     sb_vec(&s, sn.ctrl, g.nu, "%.3f");
     sb_printf(&s, ",\"sensor\":");
     sb_vec(&s, sn.sensor, g.nsensordata, "%.3f");
+    const mjrt_env_t *e = &sn.env;
+    sb_printf(&s, ",\"env\":{\"payload\":%d,\"load\":%.2f,\"ramp\":%.2f,\"wind\":%.1f,\"wind_deg\":%.0f,"
+                  "\"gust\":%.2f,\"wind_now\":%.1f,\"floor\":\"%s\",\"ambient\":%.0f,\"up\":%d,\"down\":%d,\"motor_c\":",
+              e->body, e->load, e->ramp, e->wind, e->wind_deg, e->gust, e->wind_now,
+              env_floor_name(e->floor), e->ambient, e->up, e->down);
+    sb_vec(&s, e->temp, g.nu, "%.0f");
+    sb_printf(&s, ",\"motor_scale\":");
+    sb_vec(&s, e->scale, g.nu, "%.2f");
+    sb_printf(&s, "}");
     events_json(ev, sizeof ev, 8);
     sb_printf(&s, ",\"events\":%s}\n", ev);
     snapshot_free(&sn);
@@ -310,6 +322,34 @@ char *export_bodies_text(size_t *len)
         snprintf(tmp, sizeof tmp, "body%d", b);
         sb_printf(&s, "%2d %-14s %8.4f %8.4f %8.4f\n", b, name_or(g.m, mjOBJ_BODY, b, tmp),
                   sn.xpos[3 * b], sn.xpos[3 * b + 1], sn.xpos[3 * b + 2]);
+    }
+    snapshot_free(&sn);
+    *len = s.len;
+    return s.p;
+}
+
+char *export_env_text(size_t *len)
+{
+    snap_t sn;
+    sbuf_t s = {0};
+    if (snapshot_alloc(&sn) != 0) {
+        snapshot_free(&sn);
+        return NULL;
+    }
+    take_snapshot(&sn);
+    const mjrt_env_t *e = &sn.env;
+    if (e->body > 0) {
+        sb_printf(&s, "load     %.2f kg on %s%s\n", e->load, name_or(g.m, mjOBJ_BODY, e->body, "?"),
+                  e->ramp > 0.0 ? " (ramp running)" : "");
+        sb_printf(&s, "robot    %s\n", e->down ? "DOWN" : e->up ? "standing" : "not standing yet");
+    }
+    sb_printf(&s, "wind     %.1f m/s towards %.0f deg, gust %.2f (now %.1f m/s)\n",
+              e->wind, e->wind_deg, e->gust, e->wind_now);
+    sb_printf(&s, "floor    %s\n", env_floor_name(e->floor));
+    sb_printf(&s, "ambient  %.0f C\n", e->ambient);
+    for (int i = 0; i < g.nu; i++) {
+        sb_printf(&s, "motor    %-16s %5.1f C  %3.0f%%\n", name_or(g.m, mjOBJ_ACTUATOR, i, "?"),
+                  e->temp[i], 100.0 * e->scale[i]);
     }
     snapshot_free(&sn);
     *len = s.len;

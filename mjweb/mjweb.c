@@ -124,6 +124,7 @@ static void respond_errno(conn_t *c, int e)
     case EBUSY:
     case EAGAIN:
     case ESRCH:  respond_text(c, 409, "Conflict", msg); break;
+    case ENOTSUP: respond_text(c, 501, "Not Implemented", msg); break;
     default:     respond_text(c, 500, "Internal Server Error", msg); break;
     }
 }
@@ -247,7 +248,7 @@ static void api_system(conn_t *c)
 static void api_read(conn_t *c, const char *scene, const char *file)
 {
     static const char *allowed[] = {"info", "model.json", "state", "qpos", "qvel", "ctrl",
-                                    "sensordata", "stats", "events", "bodies", "ctl", NULL};
+                                    "sensordata", "stats", "events", "bodies", "env", "ctl", NULL};
     int ok = 0;
     for (int i = 0; allowed[i]; i++) ok |= !strcmp(file, allowed[i]);
     if (!ok) {
