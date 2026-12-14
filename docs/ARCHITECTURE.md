@@ -210,14 +210,16 @@ the same in Python: [`host/mjrt_ref/quadruped.py`](../host/mjrt_ref/quadruped.py
   every tick. When the code fails, `ctl_lua` sends `MJRT_REQ_HOLD`: a message with no command that
   asks for the safe action. So mjrt shows "controller asked for it" instead of counting missed
   deadlines, and the watchdog stays out of it. The file is checked for changes twice a second;
-  new code that fails to load leaves the running code in place.
+  new code that fails to load leaves the running code in place. Code that sets `drives = true` can
+  be driven like the quadruped: `ctl_lua` sets `MJRT_REQ_DRIVES`, and `s.drive` has the wanted speed.
 - **Template** ([`controllers/ctl_template.c`](../controllers/ctl_template.c)): a PD controller
   to copy for your own scene, run with [`scripts/run-own.sh`](../scripts/run-own.sh).
 
 The controllers are tested without QNX: [`tests/loopback`](../tests/loopback) compiles their
 unchanged sources against an in-process MuJoCo. [`tests/test_loopback.py`](../tests/test_loopback.py)
-compares the two built-in ones with the Python references, and
-[`tests/test_playground.py`](../tests/test_playground.py) runs `ctl_lua` with good and broken code.
+compares the two built-in ones with the Python references,
+[`tests/test_playground.py`](../tests/test_playground.py) runs `ctl_lua` with good and broken code,
+and [`tests/test_blocks.py`](../tests/test_blocks.py) runs it with what the block canvas writes.
 
 ## The Playground: replacing a model
 
@@ -235,6 +237,45 @@ A running mjrt never swaps its model in place: the physics thread, the snapshot 
 4. The viewer sees the tick count start over and reloads `model.json`.
 
 On failure, nothing changes and the event log says why.
+
+## Blocks: from a canvas to a model and a controller
+
+The canvas ([`web/src/blocks/`](../web/src/blocks)) runs in the browser. QNX sees only its result,
+the Playground's two files, which take the way described above. So mjrt, mjweb and the security
+policy needed no change for it.
+
+- **A design is data** ([`design.ts`](../web/src/blocks/design.ts)): a body, the parts on it and the
+  blocks on the floor. This file also has the snapping rules, the checks, and `toXml()`. It has no
+  browser code, so the tests run it in Node.js.
+- **The model.** The robot touches the floor and the course, but not itself. A wheel is a cylinder on
+  a hinge with a torque motor. A caster ball is a low-friction sphere that stands in for a rolling
+  one. The design itself is saved in the file's first comment, which is how the canvas reads it back.
+- **The controller** ([`lua.ts`](../web/src/blocks/lua.ts)) is put together from what the robot has:
+  - *wheels*: each gets the speed that its place on the robot needs, and a heading hold keeps the
+    robot straight;
+  - *legs*: the tripod gait and the inverse kinematics of `models/play/hexapod.lua`, steered by
+    `s.drive`;
+  - *hinges*: a PD controller with gains from the inertia of what the hinge carries;
+  - *the finish gate*: a clock that starts with the first command and stops in the gate.
+- **The checks** run with every change: the weight has to be between the wheels or over the middle of
+  the legs, nothing may overlap, and the result has to fit the protocol (64 positions and speeds, 32
+  motors, 32 KB a file). For hinges the canvas follows the motion that the controller will command. It
+  warns if they swing the weight too far out, or push a part into the floor. What passes the checks is
+  meant to work: `tests/test_blocks.py` makes random designs, which all have to load and run. Those
+  that the canvas has no warning for also have to stay up while they drive on a flat floor.
+- **What a robot climbs** (`reach()` in `design.ts`) was measured in simulation for every body size
+  and wheel, with nothing on the robot:
+
+| Robot | Ramp | Step | Bump | Rough tiles |
+|---|---|---|---|---|
+| Four wheels or more | 24° | 6 cm | 5 cm | 5 cm |
+| The same with a caster ball | 24° | 3 cm | 5 cm | 5 cm |
+| Two wheels and a caster ball | 16° | 2 cm | 5 cm | 3 cm |
+| Six legs | 12° | 4 cm | 4 cm | 5 cm |
+| Eight legs | 24° | 4 cm | 5 cm | 5 cm |
+
+A tall or top-heavy robot climbs less. The canvas says when a robot is tall for its wheels, but it
+can't foresee every fall: this is physics, and a robot can tip over on a course that it was built for.
 
 ## mjweb and the viewer
 

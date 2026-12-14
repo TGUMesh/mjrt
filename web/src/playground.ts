@@ -16,7 +16,7 @@ import { StreamLanguage, HighlightStyle, syntaxHighlighting, bracketMatching, in
 import { lua } from '@codemirror/legacy-modes/mode/lua';
 import { xml } from '@codemirror/lang-xml';
 import { tags } from '@lezer/highlight';
-import { api, type PlayFile } from './api';
+import { api, PLAY_SCENE, type PlayFile } from './api';
 
 import pendulumXml from '../../models/play/pendulum.xml?raw';
 import pendulumLua from '../../models/play/pendulum.lua?raw';
@@ -28,8 +28,6 @@ import hexapodXml from '../../models/play/hexapod.xml?raw';
 import hexapodLua from '../../models/play/hexapod.lua?raw';
 import balancerXml from '../../models/play/balancer.xml?raw';
 import balancerLua from '../../models/play/balancer.lua?raw';
-
-export const PLAY_SCENE = 'playground';
 
 export const EXAMPLES = {
   pendulum: { title: 'Pendulum swing-up', xml: pendulumXml, lua: pendulumLua },
@@ -115,11 +113,7 @@ export class Playground {
     pick.addEventListener('change', () => {
       const ex = EXAMPLES[pick.value as keyof typeof EXAMPLES] as { xml: string; lua: string } | undefined;
       pick.value = '';
-      if (!ex || this.isBusy()) return;
-      this.setDoc('model.xml', ex.xml);
-      this.setDoc('controller.lua', ex.lua);
-      this.show('controller.lua');
-      void this.run();
+      if (ex) void this.load(ex.xml, ex.lua);
     });
     root.querySelector('#play-run')!.addEventListener('click', () => void this.run());
     root.querySelector('#play-revert')!.addEventListener('click', () => {
@@ -146,6 +140,27 @@ export class Playground {
 
   focus() {
     this.view.focus();
+  }
+
+  /** Put both files in the editor and run them on QNX. True when QNX took them. */
+  async load(model: string, code: string): Promise<boolean> {
+    if (this.isBusy()) return false;
+    this.setDoc('model.xml', model);
+    this.setDoc('controller.lua', code);
+    this.show('controller.lua');
+    this.view.scrollDOM.scrollTo(0, 0);
+    return this.run();
+  }
+
+  /** What is in the editor, whether that is an example as it came (or nothing yet), and whether QNX is still at work on it. */
+  files(): { model: string; code: string; example: boolean; busy: boolean } {
+    const [model, code] = [this.text('model.xml'), this.text('controller.lua')];
+    const example = !this.loaded || Object.values(EXAMPLES).some((e) => e.xml === model && e.lua === code);
+    return { model, code, example, busy: this.isBusy() };
+  }
+
+  isRunning(model: string, code: string): boolean {
+    return this.loaded && model === this.running['model.xml'] && code === this.running['controller.lua'];
   }
 
   /** Every mjrt event of the playground scene: code and model messages go next to the code. */

@@ -1,11 +1,12 @@
 // mjrt viewer: everything here talks to mjweb, which reads and writes /dev/mujoco on QNX.
 // Copyright 2026 The mjrt authors. Licensed under the Apache License, Version 2.0.
 import './style.css';
-import { api, parseEventsText, type Env, type MjEvent, type Model, type State, type SystemInfo } from './api';
+import { api, PLAY_SCENE, parseEventsText, type Env, type MjEvent, type Model, type State, type SystemInfo } from './api';
 import { Histogram, Timeline, type Phase } from './charts';
 import { icon, type IconName } from './icons';
-import { PLAY_SCENE, Playground } from './playground';
+import { Playground } from './playground';
 import { Builder } from './builder';
+import { Blocks } from './blocks/panel';
 import { metaFor, playMeta, type SceneMeta } from './scenes';
 import { StressPanel, downBanner } from './stress';
 import { DrivePad } from './drive';
@@ -47,6 +48,22 @@ const play = new Playground($('play-card'), {
   },
 });
 new Builder($('builder'), play, () => void select('quadruped'));
+const blocks = new Blocks($('blocks'), {
+  files: () => play.files(),
+  run: (xml, lua) => {
+    const again = play.isRunning(xml, lua);
+    void play.load(xml, lua).then((ok) => {
+      if (ok && again) void send('reset');      // nothing to load: start it over
+      $('view').focus();
+    });
+  },
+  toggled: (open) => {
+    document.body.classList.toggle('building', open);
+    view.covered = open;
+    for (const el of $('stage').children) if (el.id !== 'blocks') (el as HTMLElement).inert = open;
+  },
+});
+$('btn-blocks').addEventListener('click', () => blocks.open());
 const stress = new StressPanel($('stress'), (line) => send(line));
 const drive = new DrivePad($('drive'), (line) => send(line));
 let stressOpen = false;                    // the panel is built for the open scene
@@ -327,7 +344,7 @@ function onState(s: State) {
     stress.open(model, s);
   }
   stress.update(s);
-  drive.update(s);
+  if (model) drive.update(s, model);
   if (!s.env?.down) broke = fell = null;
   else fell ??= s.env;
   if (model) timeline.push(nowS(), meta.signal.value(s, model), phaseOf(s));
@@ -338,6 +355,8 @@ function onState(s: State) {
       const b = /^breaking point: held ([\d.]+) kg, down at ([\d.]+) kg/.exec(e.msg);
       if (b && s.env?.down) broke = { held: Number(b[1]), at: Number(b[2]) };
       if (scene === PLAY_SCENE) play.onEvent(e.msg);
+      const goal = /^controller says: lua: (Finished in [\d.]+ s)/.exec(e.msg);       // the finish gate of Blocks
+      if (goal) recovered = { until: nowS() + 6, title: goal[1], detail: 'Press R to go back to the start and try again.' };
     }
   }
 }
@@ -410,6 +429,8 @@ async function select(name: string, force = false) {
   const isPlay = name === PLAY_SCENE;
   document.body.classList.toggle('play', isPlay);
   $('play-card').hidden = !isPlay;
+  $('btn-blocks').hidden = !isPlay;
+  if (!isPlay) blocks.close();
   if (isPlay) void play.open();
 
   model = await api.model(name);
@@ -486,6 +507,7 @@ setInterval(() => last && renderLoop(last), 250);
 setInterval(pollTerm, 300);
 
 window.addEventListener('keydown', (e) => {
+  if (blocks.isOpen) return;                // it has its own keys (blocks/panel.ts)
   const at = e.target as HTMLElement;
   if (e.ctrlKey || e.metaKey || e.altKey || at.closest('input:not([type="range"]),textarea,select,.cm-editor')) return;
   if (at.matches('input') && !/^[a-z]$/i.test(e.key)) return;     // arrows and Space belong to a focused slider

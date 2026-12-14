@@ -110,6 +110,12 @@ for the safe action (`MJRT_REQ_HOLD`) until the code is fixed.
 [`tests/test_playground.py`](../tests/test_playground.py) checks each of these limits, with
 `ctl_lua` running on QNX.
 
+**The block canvas** adds no way in. It runs in the browser and sends its two files through the same
+uploads, with the same checks. When it reads a design back, from the first line of `model.xml` or from
+a draft in the browser, it keeps only the fields it knows and limits every number (`clean()` in
+[`web/src/blocks/design.ts`](../web/src/blocks/design.ts)). Nothing in a design is run as code or put
+into the page as HTML.
+
 **With the security policy.** Recording the Playground (the demo now uploads good and broken
 Lua, swaps models and has one rejected) added a single rule: `mjrt_t` may attach
 `/dev/mujoco/playground`. `ctl_lua` needed nothing new. After the lockdown it still rereads

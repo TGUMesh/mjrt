@@ -42,20 +42,26 @@ class Run:
         self.err = out.stderr
         lines = out.stdout.strip().splitlines()
         self.result = json.loads(lines[-1]) if self.code == 0 and lines else None
+        self.path = [[float(v) for v in line.split(",")] for line in lines[:-1]]     # sample: [t, *qpos]
 
     def says(self, text: str) -> bool:
         return text in self.err
 
 
 def run_lua(example: str, code: str, seconds: float = 3.0, key: str = "", swap: tuple | None = None,
-            tmp_path: pathlib.Path | None = None) -> Run:
-    """Run `code` as controller.lua on models/play/<example>.xml. swap = (t, new_code):
-    at simulated time t the file is replaced (as mjweb does when you press Run)."""
+            tmp_path: pathlib.Path | None = None, folder: str = "play", xml: str | None = None,
+            drive: str = "", sample: float = 0) -> Run:
+    """Run `code` as controller.lua on models/<folder>/<example>.xml, or on the model in `xml`.
+    swap = (t, new_code): at simulated time t the file is replaced (as mjweb does when you press
+    Run). drive: what the operator asks for, "t forward left turn; ...". With sample, Run.path
+    has time and qpos that often."""
     tag = uuid.uuid4().hex[:8]
     if SSH:
         work = f"/tmp/play-{tag}"
-        model = f"{TARGET_ROOT}/models/play/{example}.xml"
+        model = f"{work}/model.xml" if xml else f"{TARGET_ROOT}/models/{folder}/{example}.xml"
         files = {f"{work}/controller.lua": code}
+        if xml:
+            files[model] = xml
         if swap:
             files[f"{work}/next.lua"] = swap[1]
         for path, text in files.items():
@@ -63,12 +69,15 @@ def run_lua(example: str, code: str, seconds: float = 3.0, key: str = "", swap: 
         prog = f"{BIN}/loopback_lua"
     else:
         work = str(tmp_path)
-        model = str(PLAY / f"{example}.xml")
+        model = str(tmp_path / "model.xml" if xml else ROOT / "models" / folder / f"{example}.xml")
         (tmp_path / "controller.lua").write_text(code)
+        if xml:
+            (tmp_path / "model.xml").write_text(xml)
         if swap:
             (tmp_path / "next.lua").write_text(swap[1])
         prog = str(pathlib.Path(BIN) / "loopback_lua")
-    env = {"LOOPBACK_MODEL": model, "LOOPBACK_SECONDS": str(seconds), "LOOPBACK_KEY": key}
+    env = {"LOOPBACK_MODEL": model, "LOOPBACK_SECONDS": str(seconds), "LOOPBACK_KEY": key,
+           "LOOPBACK_DRIVE": drive, "LOOPBACK_SAMPLE": str(sample or "")}
     if swap:
         env["LOOPBACK_COPY"] = f"{swap[0]} {work}/next.lua {work}/controller.lua"
     args = ["-m", model, "-f", f"{work}/controller.lua"]

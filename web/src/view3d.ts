@@ -14,7 +14,7 @@ const ACCENT = 0xff6b1f;
 const SUN_OFFSET = new THREE.Vector3(2.2, -2.8, 5.0);
 const DRAG_FULL_M = 0.5;
 
-function makeGeom(g: Geom): THREE.Mesh | null {
+export function makeGeom(g: Pick<Geom, 'type' | 'size' | 'pos' | 'quat' | 'rgba'>): THREE.Mesh | null {
   const [a, b, c] = g.size;
   let geo: THREE.BufferGeometry;
   switch (g.type) {
@@ -51,7 +51,7 @@ function makeGeom(g: Geom): THREE.Mesh | null {
 }
 
 /** Lines across the top of a ramp, so that its slope shows. */
-function rungs([a, b, c]: number[]): THREE.LineSegments {
+export function rungs([a, b, c]: number[]): THREE.LineSegments {
   const p: number[] = [];
   for (let x = -a + 0.15; x < a - 0.05; x += 0.15) p.push(x, -b, c + 0.001, x, b, c + 0.001);
   return new THREE.LineSegments(
@@ -83,7 +83,7 @@ const FLOOR_LOOK = {
 };
 const HOT = new THREE.Color(0xff2a12);
 
-function disposeTree(o: THREE.Object3D) {
+export function disposeTree(o: THREE.Object3D) {
   o.traverse((x) => {
     const m = x as THREE.Mesh;
     m.geometry?.dispose();
@@ -94,6 +94,7 @@ function disposeTree(o: THREE.Object3D) {
 }
 
 export class View3D {
+  covered = false;                         // Blocks is open in front of it: nothing to draw
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(36, 1, 0.02, 80);
@@ -233,7 +234,8 @@ export class View3D {
         (mesh.material as THREE.MeshStandardMaterial).roughness = 0.95;
         mesh.add(new THREE.LineSegments(
           new THREE.EdgesGeometry(mesh.geometry, 30), new THREE.LineBasicMaterial({ color: 0x8c9bb5 })));
-        if (g.type === 'box' && g.size[0] > 0.3) mesh.add(rungs(g.size));
+        const slope = Math.abs(g.quat[1]) + Math.abs(g.quat[2]) > 0.01 || model.bodies[g.body].name === `${TERRAIN}ramp`;
+        if (g.type === 'box' && g.size[0] > 0.19 && slope) mesh.add(rungs(g.size));
       }
       const proxy = g.body > 0 && !ground ? makeHitProxy(g) : null;
       if (proxy) {
@@ -411,7 +413,7 @@ export class View3D {
     this.updateDragArrow();
     this.updateFlashes(now);
     this.controls.update();
-    this.renderer.render(this.scene, this.camera);
+    if (!this.covered) this.renderer.render(this.scene, this.camera);
   };
 
   private setNdc(ev: PointerEvent) {

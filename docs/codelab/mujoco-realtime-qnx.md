@@ -4,19 +4,14 @@ summary: Port Google DeepMind's MuJoCo physics engine to QNX 8.0, step it from a
 categories: Porting & Open Source, Robotics
 tags: intermediate
 platforms: QEMU, Windows (WSL)
-published: 2026-12-14
+published: 2026-12-15
 status: published
-authors: AUTHOR-NAME
+authors: TGUMesh
 feedback_link: https://github.com/qnx/codelabs/issues
 
 <!--
-Draft kept in the mjrt repository (docs/codelab/). Before opening the PR to qnx/codelabs
-(as markdown/mujoco-realtime-qnx/mujoco-realtime-qnx.md):
-  - make github.com/TGUMesh/mjrt public, and replace AUTHOR-NAME with the author;
-  - set "published" to the day the PR is opened;
-  - add the screenshots (viewer.png, dog.png, ramp.png, stress.png, playground.png, profiler.png) next to this file and
-    fill in the "Screenshot" lines;
-  - check every command against a fresh run.
+Written in the format of https://github.com/qnx/codelabs. To publish it there, copy this file and
+the PNG files next to it to markdown/mujoco-realtime-qnx/.
 -->
 
 # Run MuJoCo Robot Physics in Real Time on QNX 8.0
@@ -55,7 +50,8 @@ kill, hang and crash their controllers, and watch QNX keep them safe.
   `echo`
 * How **SLM** and a watchdog recover from a crashed or hung controller, and how a **security
   policy** contains a misbehaving one
-* How to write a controller of your own, in Lua in the browser or in C, and run it on QNX
+* How to build a robot of your own from blocks, write a controller for it, in Lua in the browser or
+  in C, and run it on QNX
 * How to see your own loop in a **tracelogger** capture
 
 ### What you'll need
@@ -461,16 +457,41 @@ Two questions to explore:
 
 ---
 
-## Write your own controller
-Duration: 12:00
+## Build your own robot
+Duration: 18:00
 
-So far the controllers were ours. Now write one yourself, in two ways.
+So far the robots and their controllers were ours. Now make your own, in three ways: from blocks, in
+Lua and in C.
 
-### In the browser: the Playground
+### From blocks
 
-Open the viewer's **Playground** tab. A pendulum hangs from a motor too weak to lift it straight up,
-and the editor shows `controller.lua`, the code that swings it up. That code runs **on QNX**, in a
-controller process called `ctl_lua`, 500 times a second:
+Open the viewer's **Playground** tab and press **Build with blocks**.
+
+![The block canvas with a rover and its course](blocks.png)
+
+1. **Drive the example.** The canvas opens with a rover and a course. Press **Run on QNX**: mjrt
+   compiles the model, SLM restarts it, and the rover waits at the start. Hold **W**: over the bump,
+   up the ramp, across the rough tiles and through the gate. The event log says how long it took,
+   counted from your first key. **R** puts the rover back at the start.
+2. **Build one from nothing.** Press **Build with blocks** again and choose **Empty** from
+   **Start from…**. Click **Powered wheel**, then the body, close to its front: wheels come in pairs.
+   The message on the right says why this can't run yet. Put another pair at the back, or a **Caster
+   ball** under it.
+3. **Give it something to climb.** On the **Course** tab, place a **Ramp**, then a **Platform** near
+   its high end: they snap together. The blocks say what your robot can climb. Make the ramp steeper
+   than that, see what the canvas says, then run it and try.
+4. **Read what you made.** The canvas has written `model.xml` and `controller.lua`, and both are in
+   the editor now. `roll()` turns the speed you ask for into a speed for each wheel. Change `ACCEL`
+   from `2.0` to `0.3`, press **Run on QNX** above the editor, and drive: now your robot needs a long
+   way to get going, and to stop.
+
+![The rover driving up its ramp on QNX, with its code in the editor](blocks-run.png)
+
+### In Lua: the Playground
+
+Pick **Pendulum swing-up** from the examples menu. A pendulum hangs from a motor too weak to lift it
+straight up, and the editor shows `controller.lua`, the code that swings it up. That code runs
+**on QNX**, in a controller process called `ctl_lua`, 500 times a second:
 
 ```lua
 function control(s)            -- s.t, s.qpos[1] (0 = down, pi = up), s.qvel[1], ...
@@ -479,7 +500,7 @@ function control(s)            -- s.t, s.qpos[1] (0 = down, pi = up), s.qvel[1],
 end
 ```
 
-Screenshot: the Playground with the pendulum balanced (playground.png).
+![The Playground on QNX: the pendulum balanced upright, its code in the editor](playground.png)
 
 1. **Change it.** Find `u = -8 * err - 1.5 * w`, the hold near the top, and make the first gain
    `-2`. Press **Run on QNX** (or Ctrl+Enter). Gravity pulls with about 2.7 N·m per radian near
@@ -674,6 +695,7 @@ the tunnel.
 * Clocked a separate controller process with a deferred `MsgReply()`
 * Exposed a live simulation as files with a resource manager
 * Recovered from killed, hung and crashed controllers with a watchdog and SLM
+* Built a robot and an obstacle course from blocks, and drove through it
 * Wrote controllers of your own, in a sandboxed Lua Playground and in C, and ran them on QNX
 * Contained a controller with a recorded and reviewed security policy
 

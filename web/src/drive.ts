@@ -1,7 +1,7 @@
 // The drive pad: walk, turn, jump and pose the robot dog. Everything here is a line written to
 // /dev/mujoco/<scene>/cmd (mjrt/drive.c); how to walk is the controller's business.
 // Copyright 2026 The mjrt authors. Licensed under the Apache License, Version 2.0.
-import type { State } from './api';
+import { PLAY_SCENE, type Model, type State } from './api';
 
 // A held key asks for one second of walking and renews it, so the robot stops by itself if this
 // page goes away in the middle of a walk.
@@ -36,6 +36,9 @@ export class DrivePad {
   private buttons = new Map<Way, HTMLButtonElement>();
   private speeds: HTMLButtonElement[] = [];
   private speed = 0;
+  private movesOnly = false;                   // a robot from the Playground: no jump, no poses
+  private rolls = false;                       // on wheels: it can't step sideways
+  private hint = document.createElement('div');
   private timer = 0;
   private stopping = 0;
   private queue: Promise<unknown> = Promise.resolve();
@@ -66,6 +69,7 @@ export class DrivePad {
     pad.className = 'drive-pad';
     for (const [way, text, key, title] of WAYS) {
       const b = button(text, title);
+      b.dataset.way = way;
       const k = document.createElement('kbd');
       k.textContent = key;
       b.append(k);
@@ -99,10 +103,8 @@ export class DrivePad {
       b.addEventListener('click', () => this.act(verb));
       acts.append(b);
     }
-    const hint = document.createElement('div');
-    hint.className = 'drive-hint';
-    hint.textContent = 'Hold W A S D or the arrow keys. Shift: sideways. F: faster.';
-    root.append(head, pad, acts, hint);
+    this.hint.className = 'drive-hint';
+    root.append(head, pad, acts, this.hint);
     this.showSpeed();
 
     window.addEventListener('blur', () => this.releaseAll());
@@ -122,8 +124,8 @@ export class DrivePad {
     const key = e.key.toLowerCase();
     const k = KEYS[key];
     if (k) {
-      if (!e.repeat) this.press(k === 'up' ? 'forward' : k === 'down' ? 'back' : e.shiftKey ? k : `turn-${k}`);
-    } else if (key === 'j') {
+      if (!e.repeat) this.press(k === 'up' ? 'forward' : k === 'down' ? 'back' : e.shiftKey && !this.rolls ? k : `turn-${k}`);
+    } else if (key === 'j' && !this.movesOnly) {
       if (!e.repeat) this.act('jump');
     } else if (key === 'f') {
       if (!e.repeat) this.setSpeed(1 - this.speed);
@@ -134,8 +136,15 @@ export class DrivePad {
   }
 
   /** Shown for a scene whose controller has said that it can be driven. */
-  update(s: State) {
-    if (s.ctl.drives) this.root.hidden = false;
+  update(s: State, model: Model) {
+    if (!s.ctl.drives || !this.root.hidden) return;
+    this.movesOnly = s.scene === PLAY_SCENE;
+    this.rolls = this.movesOnly && model.bodies.some((b) => b.name.startsWith('wheel_'));   // made with Blocks
+    this.root.classList.toggle('moves-only', this.movesOnly);
+    this.root.classList.toggle('rolls', this.rolls);
+    this.speeds[0].textContent = this.rolls ? 'Slow' : SPEEDS[0][0];
+    this.hint.textContent = `Hold W A S D or the arrow keys.${this.rolls ? '' : ' Shift: sideways.'} F: faster.`;
+    this.root.hidden = false;
   }
 
   close() {

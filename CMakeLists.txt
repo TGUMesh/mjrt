@@ -87,4 +87,5 @@ install(PROGRAMS qnx/mjrt-start.sh qnx/mjrt-stop.sh qnx/mjrt-trace.sh DESTINATIO
 install(FILES qnx/slm-mjrt.xml qnx/mjrt.secpol DESTINATION etc)
 install(FILES models/quadruped.xml models/cartpole.xml DESTINATION models)
 install(DIRECTORY models/play/ DESTINATION models/play)       # the Playground's examples
+install(DIRECTORY models/blocks/ DESTINATION models/blocks)   # made with Blocks (tests/test_blocks.py)
 install(DIRECTORY web/dist/ DESTINATION web OPTIONAL)

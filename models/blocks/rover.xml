@@ -1,0 +1,119 @@
+<!-- blocks: {"v":1,"body":{"size":"m","color":"graphite"},"parts":[{"id":1,"kind":"wheel","on":0,"at":[0.12,0.106,-0.03],"mirror":true,"size":[0.06],"color":"orange","axis":"z","face":[0,0,1],"motion":"hold","angle":0,"period":3},{"id":2,"kind":"wheel","on":0,"at":[-0.12,0.106,-0.03],"mirror":true,"size":[0.06],"color":"orange","axis":"z","face":[0,0,1],"motion":"hold","angle":0,"period":3},{"id":3,"kind":"box","on":0,"at":[-0.02,0,0.04],"mirror":false,"size":[0.2,0.12,0.02],"color":"silver","axis":"z","face":[0,0,1],"motion":"hold","angle":0,"period":3},{"id":4,"kind":"cylinder","on":3,"at":[-0.07,0,0.1],"mirror":false,"size":[0.03,0.1],"color":"graphite","axis":"z","face":[0,0,1],"motion":"hold","angle":0,"period":3},{"id":5,"kind":"hinge","on":4,"at":[-0.07,0,0.175],"mirror":false,"size":[],"color":"orange","axis":"z","face":[0,0,1],"motion":"swing","angle":50,"period":4},{"id":6,"kind":"box","on":5,"at":[-0.07,0,0.225],"mirror":false,"size":[0.06,0.09,0.05],"color":"blue","axis":"z","face":[0,0,1],"motion":"hold","angle":0,"period":3},{"id":7,"kind":"ball","on":6,"at":[-0.025,0,0.225],"mirror":false,"size":[0.03],"color":"silver","axis":"z","face":[1,0,0],"motion":"hold","angle":0,"period":3}],"course":[{"id":8,"kind":"bump","x":0.9,"y":0,"yaw":0,"size":[0.9,0.02]},{"id":9,"kind":"ramp","x":1.8,"y":0,"yaw":0,"size":[0.8,0.9,0.12]},{"id":10,"kind":"platform","x":2.5,"y":0,"yaw":0,"size":[0.6,0.9,0.12]},{"id":11,"kind":"ramp","x":3.2,"y":0,"yaw":180,"size":[0.8,0.9,0.12]},{"id":12,"kind":"tiles","x":4.2,"y":0,"yaw":0,"size":[0.9,0.9,0.02]},{"id":13,"kind":"crate","x":5.1,"y":0.1,"yaw":0,"size":[0.12]},{"id":14,"kind":"football","x":5.2,"y":-0.3,"yaw":0,"size":[0.16]},{"id":15,"kind":"pole","x":5.6,"y":0.5,"yaw":0,"size":[0.4]},{"id":16,"kind":"pole","x":5.6,"y":-0.6,"yaw":0,"size":[0.4]},{"id":17,"kind":"finish","x":6.2,"y":0,"yaw":0,"size":[0.9]}]} -->
+<!--
+  Made with Blocks, in the mjrt Playground. You can edit this file and press Run on QNX. Blocks
+  reads the design back from the first line, so it does not see changes made further down.
+-->
+<mujoco model="blocks">
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.002" integrator="implicitfast"/>
+  <default>
+    <!-- the robot touches the floor and the course, but not itself -->
+    <geom contype="0" conaffinity="1" friction="0.8 0.005 0.0001"/>
+  </default>
+  <worldbody>
+    <light pos="0 -1 3" dir="0 0.3 -1" diffuse="0.8 0.8 0.8"/>
+    <geom name="floor" type="plane" size="0 0 0.05" rgba="0.12 0.13 0.16 1" contype="1" conaffinity="0"/>
+
+    <body name="robot" pos="0 0 0.09">
+      <freejoint name="root"/>
+      <geom type="box" size="0.17 0.08 0.03" rgba="0.18 0.2 0.24 1" mass="1.8"/>
+      <geom type="box" size="0.171 0.081 0.005" rgba="1 0.42 0.12 1" mass="0" contype="0" conaffinity="0"/>
+      <geom type="sphere" size="0.011" pos="0.17 0.036 0.012" rgba="0.72 0.75 0.8 1" mass="0" contype="0" conaffinity="0"/>
+      <geom type="sphere" size="0.011" pos="0.17 -0.036 0.012" rgba="0.72 0.75 0.8 1" mass="0" contype="0" conaffinity="0"/>
+      <geom type="cylinder" size="0.01 0.018" pos="0.12 0.08 -0.03" quat="0.70711 -0.70711 0 0" rgba="0.72 0.75 0.8 1" mass="0.01" contype="0" conaffinity="0"/>
+      <geom type="cylinder" size="0.01 0.018" pos="0.12 -0.08 -0.03" quat="0.70711 -0.70711 0 0" rgba="0.72 0.75 0.8 1" mass="0.01" contype="0" conaffinity="0"/>
+      <geom type="cylinder" size="0.01 0.018" pos="-0.12 0.08 -0.03" quat="0.70711 -0.70711 0 0" rgba="0.72 0.75 0.8 1" mass="0.01" contype="0" conaffinity="0"/>
+      <geom type="cylinder" size="0.01 0.018" pos="-0.12 -0.08 -0.03" quat="0.70711 -0.70711 0 0" rgba="0.72 0.75 0.8 1" mass="0.01" contype="0" conaffinity="0"/>
+      <geom type="box" size="0.1 0.06 0.01" pos="-0.02 0 0.04" rgba="0.72 0.75 0.8 1" mass="0.168"/>
+      <geom type="cylinder" size="0.015 0.05" pos="-0.07 0 0.1" rgba="0.18 0.2 0.24 1" mass="0.02474"/>
+      <geom type="box" size="0.025 0.025 0.0125" pos="-0.07 0 0.1625" rgba="0.18 0.2 0.24 1" mass="0.08"/>
+      <body name="wheel_1_left" pos="0.12 0.106 -0.03">
+        <joint name="wheel_1_left" axis="0 1 0" damping="0.002" armature="0.004"/>
+        <geom type="cylinder" size="0.06 0.018" quat="0.70711 -0.70711 0 0" rgba="0.07 0.08 0.09 1" mass="0.25"/>
+        <geom type="cylinder" size="0.033 0.0195" quat="0.70711 -0.70711 0 0" rgba="0.72 0.75 0.8 1" mass="0" contype="0" conaffinity="0"/>
+        <geom type="box" size="0.051 0.0205 0.007" rgba="1 0.42 0.12 1" mass="0" contype="0" conaffinity="0"/>
+      </body>
+      <body name="wheel_1_right" pos="0.12 -0.106 -0.03">
+        <joint name="wheel_1_right" axis="0 1 0" damping="0.002" armature="0.004"/>
+        <geom type="cylinder" size="0.06 0.018" quat="0.70711 -0.70711 0 0" rgba="0.07 0.08 0.09 1" mass="0.25"/>
+        <geom type="cylinder" size="0.033 0.0195" quat="0.70711 -0.70711 0 0" rgba="0.72 0.75 0.8 1" mass="0" contype="0" conaffinity="0"/>
+        <geom type="box" size="0.051 0.0205 0.007" rgba="1 0.42 0.12 1" mass="0" contype="0" conaffinity="0"/>
+      </body>
+      <body name="wheel_2_left" pos="-0.12 0.106 -0.03">
+        <joint name="wheel_2_left" axis="0 1 0" damping="0.002" armature="0.004"/>
+        <geom type="cylinder" size="0.06 0.018" quat="0.70711 -0.70711 0 0" rgba="0.07 0.08 0.09 1" mass="0.25"/>
+        <geom type="cylinder" size="0.033 0.0195" quat="0.70711 -0.70711 0 0" rgba="0.72 0.75 0.8 1" mass="0" contype="0" conaffinity="0"/>
+        <geom type="box" size="0.051 0.0205 0.007" rgba="1 0.42 0.12 1" mass="0" contype="0" conaffinity="0"/>
+      </body>
+      <body name="wheel_2_right" pos="-0.12 -0.106 -0.03">
+        <joint name="wheel_2_right" axis="0 1 0" damping="0.002" armature="0.004"/>
+        <geom type="cylinder" size="0.06 0.018" quat="0.70711 -0.70711 0 0" rgba="0.07 0.08 0.09 1" mass="0.25"/>
+        <geom type="cylinder" size="0.033 0.0195" quat="0.70711 -0.70711 0 0" rgba="0.72 0.75 0.8 1" mass="0" contype="0" conaffinity="0"/>
+        <geom type="box" size="0.051 0.0205 0.007" rgba="1 0.42 0.12 1" mass="0" contype="0" conaffinity="0"/>
+      </body>
+      <body name="hinge_5" pos="-0.07 0 0.175">
+        <joint name="hinge_5" axis="0 0 1" damping="0.01" armature="0.0005"/>
+        <geom type="cylinder" size="0.0155 0.0265" rgba="1 0.42 0.12 1" mass="0.03"/>
+        <geom type="box" size="0.0175 0.0175 0.0125" pos="0 0 0.0125" rgba="0.72 0.75 0.8 1" mass="0.03"/>
+        <geom type="box" size="0.03 0.045 0.025" pos="0 0 0.05" rgba="0.22 0.48 0.9 1" mass="0.0945"/>
+        <geom type="sphere" size="0.015" pos="0.045 0 0.05" rgba="0.72 0.75 0.8 1" mass="0.00495"/>
+      </body>
+    </body>
+
+    <body name="terrain_course">
+      <!-- speed bump -->
+      <geom type="cylinder" size="0.052 0.45" pos="0.9 0 -0.032" quat="0.70711 -0.70711 0 0" rgba="0.19 0.22 0.28 1" mass="0" contype="1" conaffinity="0"/>
+      <!-- ramp -->
+      <geom type="box" size="0.40447 0.45 0.015" pos="1.80223 0 0.04517" quat="0.99723 0 -0.07438 0" rgba="0.19 0.22 0.28 1" mass="0" contype="1" conaffinity="0"/>
+      <geom type="box" size="0.015 0.45 0.043" pos="2.184 0 0.043" rgba="0.19 0.22 0.28 1" mass="0" contype="1" conaffinity="0"/>
+      <!-- platform -->
+      <geom type="box" size="0.3 0.45 0.06" pos="2.5 0 0.06" rgba="0.19 0.22 0.28 1" mass="0" contype="1" conaffinity="0"/>
+      <!-- ramp -->
+      <geom type="box" size="0.40447 0.45 0.015" pos="3.19777 0 0.04517" quat="0 0.07438 0 0.99723" rgba="0.19 0.22 0.28 1" mass="0" contype="1" conaffinity="0"/>
+      <geom type="box" size="0.015 0.45 0.043" pos="2.816 0 0.043" quat="0 0 0 1" rgba="0.19 0.22 0.28 1" mass="0" contype="1" conaffinity="0"/>
+      <!-- rough tiles -->
+      <geom type="box" size="0.147 0.147 0.0055" pos="3.9 -0.3 0.0055" rgba="0.19 0.22 0.28 1" mass="0" contype="1" conaffinity="0"/>
+      <geom type="box" size="0.147 0.147 0.0075" pos="3.9 0 0.0075" rgba="0.19 0.22 0.28 1" mass="0" contype="1" conaffinity="0"/>
+      <geom type="box" size="0.147 0.147 0.0065" pos="3.9 0.3 0.0065" rgba="0.19 0.22 0.28 1" mass="0" contype="1" conaffinity="0"/>
+      <geom type="box" size="0.147 0.147 0.004" pos="4.2 -0.3 0.004" rgba="0.19 0.22 0.28 1" mass="0" contype="1" conaffinity="0"/>
+      <geom type="box" size="0.147 0.147 0.008" pos="4.2 0 0.008" rgba="0.19 0.22 0.28 1" mass="0" contype="1" conaffinity="0"/>
+      <geom type="box" size="0.147 0.147 0.0025" pos="4.2 0.3 0.0025" rgba="0.19 0.22 0.28 1" mass="0" contype="1" conaffinity="0"/>
+      <geom type="box" size="0.147 0.147 0.0095" pos="4.5 -0.3 0.0095" rgba="0.19 0.22 0.28 1" mass="0" contype="1" conaffinity="0"/>
+      <geom type="box" size="0.147 0.147 0.0045" pos="4.5 0 0.0045" rgba="0.19 0.22 0.28 1" mass="0" contype="1" conaffinity="0"/>
+      <geom type="box" size="0.147 0.147 0.0055" pos="4.5 0.3 0.0055" rgba="0.19 0.22 0.28 1" mass="0" contype="1" conaffinity="0"/>
+      <!-- pole -->
+      <geom type="cylinder" size="0.025 0.2" pos="5.6 0.5 0.2" rgba="1 0.42 0.12 1" mass="0" contype="1" conaffinity="0" priority="1" friction="0.15 0.005 0.0001"/>
+      <geom type="cylinder" size="0.06 0.004" pos="5.6 0.5 0.004" rgba="0.34 0.39 0.48 1" mass="0" contype="0" conaffinity="0"/>
+      <!-- pole -->
+      <geom type="cylinder" size="0.025 0.2" pos="5.6 -0.6 0.2" rgba="1 0.42 0.12 1" mass="0" contype="1" conaffinity="0" priority="1" friction="0.15 0.005 0.0001"/>
+      <geom type="cylinder" size="0.06 0.004" pos="5.6 -0.6 0.004" rgba="0.34 0.39 0.48 1" mass="0" contype="0" conaffinity="0"/>
+      <!-- finish gate -->
+      <geom type="cylinder" size="0.02 0.3" pos="6.2 0.45 0.3" rgba="0.72 0.75 0.8 1" mass="0" contype="1" conaffinity="0"/>
+      <geom type="cylinder" size="0.02 0.3" pos="6.2 -0.45 0.3" rgba="0.72 0.75 0.8 1" mass="0" contype="1" conaffinity="0"/>
+      <geom type="box" size="0.012 0.45 0.05" pos="6.2 0 0.6" rgba="0.2 0.62 0.4 1" mass="0" contype="1" conaffinity="0"/>
+      <geom type="box" size="0.04 0.42 0.0015" pos="6.2 0 0.0015" rgba="0.2 0.62 0.4 1" mass="0" contype="0" conaffinity="0"/>
+    </body>
+
+    <!-- loose: the robot can push these -->
+    <body name="crate_13" pos="5.1 0.1 0.06" quat="1 0 0 0">
+      <freejoint/>
+      <geom type="box" size="0.06 0.06 0.06" rgba="0.62 0.45 0.26 1" mass="0.25736" contype="1" conaffinity="1" priority="1" friction="0.4 0.005 0.001"/>
+    </body>
+    <body name="football_14" pos="5.2 -0.3 0.08" quat="1 0 0 0">
+      <freejoint/>
+      <geom type="sphere" size="0.08" rgba="0.94 0.72 0.17 1" mass="0.29576" contype="1" conaffinity="1" priority="1" friction="0.4 0.005 0.001" condim="6"/>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <motor name="wheel_1_left" joint="wheel_1_left" ctrlrange="-0.77 0.77"/>
+    <motor name="wheel_1_right" joint="wheel_1_right" ctrlrange="-0.77 0.77"/>
+    <motor name="wheel_2_left" joint="wheel_2_left" ctrlrange="-0.77 0.77"/>
+    <motor name="wheel_2_right" joint="wheel_2_right" ctrlrange="-0.77 0.77"/>
+    <motor name="hinge_5" joint="hinge_5" ctrlrange="-0.5 0.5"/>
+  </actuator>
+
+  <keyframe>
+    <key name="start" qpos="0 0 0.09  1 0 0 0  0 0 0 0 0  5.1 0.1 0.06 1 0 0 0 5.2 -0.3 0.08 1 0 0 0"/>
+  </keyframe>
+</mujoco>

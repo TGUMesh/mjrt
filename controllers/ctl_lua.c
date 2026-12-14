@@ -29,6 +29,10 @@
  * model.sensor[name], model.body[name]. print(...) writes to mjrt's event log, at
  * most 5 lines a second.
  *
+ * Code that sets the global drives = true can be driven: mjrt then accepts "walk" on the
+ * scene's cmd file, the viewer shows its Drive pad, and s.drive holds what is asked for:
+ * forward and left (m/s) and turn (rad/s).
+ *
  * The file is checked for changes twice a second; new code that fails to load
  * leaves the running code in place.
  */
@@ -65,6 +69,7 @@ typedef struct {                      /* heap-allocated: its Lua state points at
     lua_State *L;
     sandbox_t  sb;
     int        state_ref;             /* registry: the table passed to control() */
+    int        drives;                /* the code follows s.drive */
 } code_t;
 
 static mjrt_client_t c;
@@ -288,6 +293,7 @@ static code_t *code_load(char *why, size_t n)
     lua_newtable(L); lua_setfield(L, -2, "qpos");
     lua_newtable(L); lua_setfield(L, -2, "qvel");
     lua_newtable(L); lua_setfield(L, -2, "sensor");
+    lua_newtable(L); lua_setfield(L, -2, "drive");
     code->state_ref = luaL_ref(L, LUA_REGISTRYINDEX);
 
     budget(code, INIT_BUDGET);
@@ -316,6 +322,9 @@ static code_t *code_load(char *why, size_t n)
     } else {
         lua_pop(L, 1);
     }
+    lua_getglobal(L, "drives");
+    code->drives = lua_toboolean(L, -1);
+    lua_pop(L, 1);
     return code;
 }
 
@@ -352,6 +361,7 @@ static int code_control(code_t *code, double *u, char *why, size_t n)
     fill_array(L, "qpos", r->qpos, (int)r->nq);
     fill_array(L, "qvel", r->qvel, (int)r->nv);
     fill_array(L, "sensor", r->sensordata, (int)r->nsensordata);
+    fill_array(L, "drive", r->drive, 3);
 
     if (lua_pcall(L, 1, 1, 0) != LUA_OK) {
         take_error(L, why, n);
@@ -478,6 +488,7 @@ int main(int argc, char **argv)
                 note("lua error: %s", why);
                 rc = ctl_hold(&c);
             } else {
+                c.drives = code->drives;
                 rc = ctl_step(&c, u, (int)m->nu);
             }
         } else {

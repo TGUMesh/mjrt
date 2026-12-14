@@ -57,6 +57,8 @@ async function send(method: 'POST' | 'PUT', url: string, body: string): Promise<
 }
 const post = (url: string, body: string) => send('POST', url, body);
 
+export const PLAY_SCENE = 'playground';
+
 /** The Playground's two files (mjweb -P): what mjrt and ctl_lua run. */
 export type PlayFile = 'model.xml' | 'controller.lua';
 

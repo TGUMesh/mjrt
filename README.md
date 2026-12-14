@@ -29,7 +29,7 @@ controller can link it on the robot itself. The quadruped controller here does e
 | **Target** | QEMU x86_64 (made with `mkqnximage`), on Windows 11 through WSL 2. The port and mjrt also build for aarch64le (built, not run on a target) |
 | **Toolchain** | `qcc`/`q++` (GCC 12) with libc++, CMake, the qnx-ports `build-files` structure |
 | **Upstream** | [google-deepmind/mujoco](https://github.com/google-deepmind/mujoco) 4.1.0, Apache-2.0, fetched by URL |
-| **Port** | [`ports/mujoco/`](ports/mujoco): proposed to [qnx-ports/build-files](https://github.com/qnx-ports/build-files) as `ports/mujoco` |
+| **Port** | [`ports/mujoco/`](ports/mujoco), in the layout of [qnx-ports/build-files](https://github.com/qnx-ports/build-files) |
 | **License** | [Apache-2.0](LICENSE) |
 
 ## What it does
@@ -58,10 +58,10 @@ flowchart LR
    thread with the next tick's sensors** (deferred `MsgReply()`). QNX runs the thread that
    receives the command at the controller's priority, and the controller's loop is clocked by
    the physics.
-3. **Faults are survivable.** A controller that misses deadlines, sends NaN, hangs, crashes or is
-   killed gets the scene's **safe action** on the next tick. The quadruped sinks gently on its
-   damped joints, the way real legged robots fail safe. mjrt's watchdog kills a hung controller,
-   **SLM** restarts it, and the robot stands back up.
+3. **Faults are survivable.** When a controller crashes, is killed or sends NaN, mjrt applies the
+   scene's **safe action** on the next tick; when it hangs or runs late, after three missed ticks.
+   The quadruped sinks gently on its damped joints, the way real legged robots fail safe. mjrt's
+   watchdog kills a hung controller, **SLM** restarts it, and the robot stands back up.
 4. **Controllers are contained.** They run as an unprivileged user, so root's files are out of
    reach. Under a **QNX security policy** they lock themselves into a type that can use their
    connection to mjrt and no other private service: no network
@@ -73,8 +73,8 @@ flowchart LR
    - A cart-pole swung up and balanced by a small neural network policy trained on a laptop
      (cross-entropy method, no GPU), running as plain C on QNX.
 
-   A third scene, the **Playground**, runs *your* model and *your* code: see
-   [Build your own](#build-your-own).
+   A third scene, the **Playground**, runs the robot and the obstacle course that *you* put
+   together from blocks, or *your* model and *your* code: see [Build your own](#build-your-own).
 
 How one tick works, and why the protocol is shaped this way: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
@@ -169,7 +169,29 @@ echo "env clear" > /dev/mujoco/quadruped/cmd
 
 ## Build your own
 
-**In the browser: the Playground.** The viewer's Playground tab is an editor for a MuJoCo model
+**With blocks.** In the viewer's Playground tab, **Build with blocks** opens a canvas. Put wheels,
+legs, powered hinges and shapes on a body, lay out a course of ramps, steps, rough tiles, walls and
+loose balls, and press **Run on QNX**. Then drive your robot to the finish gate with **W A S D**.
+
+![The block canvas: a rover in front of a speed bump, a ramp, a platform, rough tiles, poles and a finish gate, with the settings of the selected ramp on the right](docs/codelab/blocks.png)
+
+- **Parts snap on.** Click a block, then click where it goes. A ghost shows the place: orange if it
+  fits, red with the reason if it doesn't. Drag to move, R to turn, Ctrl+Z to undo.
+- **It tells you before it fails.** "Two wheels tip over: add a caster ball or another pair of
+  wheels." The course blocks say how steep or high your robot can climb. Those limits were measured
+  in simulation, and a test drives every kind of robot over them.
+- **Nothing is hidden.** The canvas writes the same two files that you could write yourself, a MuJoCo
+  model and a commented Lua controller. They are in the editor afterwards, to read and to change.
+- **Three designs to start from:** a rover, a six-legged walker and a three-wheeler in a maze.
+
+Four-legged and self-balancing robots are not among the parts: the controller that the canvas
+writes would not keep them up.
+
+![The rover driving up its ramp on QNX 8.0, with the Drive panel on the left and its Lua code in the editor below](docs/codelab/blocks-run.png)
+
+*The rover from the canvas on its ramp, served by QNX 8.0 in QEMU and paused halfway up.*
+
+**With code.** The viewer's Playground tab is an editor for a MuJoCo model
 and a Lua controller. **Run on QNX** sends both to the target:
 
 - **The model** goes to mjrt, which compiles it with MuJoCo and checks that it fits:
@@ -194,6 +216,7 @@ function control(s)            -- s.t, s.qpos[i], s.qvel[i], s.sensor[i] (1-base
   return { -20 * q - 2 * v }   -- one number per actuator
 end
 -- optional: function init(model) ... end   (model.nu, model.qpos["shoulder"], model.ctrl_max[i], ...)
+-- optional: drives = true   (the viewer shows the Drive panel; s.drive = forward, left, turn)
 ```
 
 Five examples, original to this project, are in [`models/play/`](models/play):
@@ -264,6 +287,11 @@ scripts/run-own.sh --stop --name mine --image-dir ~/qnx-vm
   examples and with broken code (syntax and runtime errors, endless loops, a memory bomb, wrong
   return values, NaN, attempts to reach files or load code, hot reload). All pass with `ctl_lua`
   running on QNX, and the whole demo passes on the image that enforces the security policy.
+- **Robots from blocks do what the canvas promises:** 16 tests run the models and the code it writes.
+  The three designs get through their courses, 22 kinds of robot climb what the blocks say they
+  can, and 200 random designs load and run. Those that the canvas has no warning for stay up while
+  they drive on a flat floor. All 16 pass with `ctl_lua` on QNX, with a smaller sample of the climbs
+  and the random designs.
 - **The stress test breaks where the reference says:** 23 tests drive the running quadruped on QNX
   through weight, wind, ice, heat and a dead knee. The demo passes with it under the enforced
   security policy, with no new rule.
@@ -312,14 +340,16 @@ scripts/deploy-qemu.sh --image-dir ~/qnx-vm --tunnel
 ```
 
 Then open **http://localhost:8080** in Windows. `scripts/demo.sh` drives every push, fault and
-stress test from a second terminal.
+stress test from a second terminal. (The 6 GB are for MuJoCo's own unit tests: for everything else
+`--ram=2G` is enough. Keep the 4 CPUs, because mjrt pins its physics threads to CPUs 1 and 2.)
 
 Two more checks run on the target:
 
 - `scripts/build-all.sh --tests` with `deploy-qemu.sh --tests` copies MuJoCo's unit tests there;
   run them with `qnxtests.sh`.
-- `deploy-qemu.sh --loopback` runs the controllers against the Python reference, with the C side
-  on QNX, then the stress and driving tests against the running quadruped.
+- `deploy-qemu.sh --loopback` runs the controllers against the Python reference and robots from the
+  block canvas, with the C side on QNX, then the stress and driving tests against the running
+  quadruped.
 
 With security policies: [`docs/SECURITY.md`](docs/SECURITY.md).
 
@@ -328,7 +358,7 @@ With security policies: [`docs/SECURITY.md`](docs/SECURITY.md).
 `host/mock_mjrt.py` runs the same models with MuJoCo's Python bindings and serves the same HTTP
 API, so the viewer can be developed on any PC. It is **not QNX**: the viewer shows a **MOCK**
 badge, and none of its numbers say anything about QNX. Its Playground checks and swaps models but
-does not run Lua code.
+does not run Lua code, so you can design a robot on the block canvas there, but not drive it.
 
 ```bash
 python -m pip install -r host/requirements.txt
@@ -344,13 +374,13 @@ PYTHONPATH=host python host/mock_mjrt.py --port 8091 --web web/dist
 | [`mjrt/`](mjrt) | The physics server: timer and step loop, `/dev/mujoco` resource manager, drive commands, the stress test, events, state export |
 | [`controllers/`](controllers) | Quadruped controller: stand, walk, jump (links MuJoCo), neural cart-pole policy, the Playground's Lua runner, a C template for your own, shared client code |
 | [`mjweb/`](mjweb) | Small C web server: the viewer's files, a JSON API, Server-Sent Events at 60 Hz |
-| [`web/`](web) | The viewer: TypeScript, three.js, Vite |
+| [`web/`](web) | The viewer and the block canvas ([`web/src/blocks/`](web/src/blocks)): TypeScript, three.js, Vite |
 | [`qnx/`](qnx) | SLM configuration, start/stop/trace scripts, security policy fallback |
-| [`models/`](models) | The two scenes (original models), the policy's weights, the Playground's examples |
+| [`models/`](models) | The two scenes (original models), the policy's weights, the Playground's examples, what the canvas makes of its three designs |
 | [`host/`](host) | Policy training, Python reference controllers and stress test, the push and stress maps, the mock |
 | [`scripts/`](scripts) | WSL setup, build, deploy, demo, your own scene, security policy review, the QNX API map generator |
-| [`tests/`](tests) | Loopback tests (controllers vs references), stress and driving tests for a running mjrt, policy review tests, C compile check |
-| [`docs/`](docs) | Architecture, porting notes, security, QNX evidence map, test results, the codelab draft |
+| [`tests/`](tests) | Loopback tests (controllers vs references, the Playground, the block canvas), stress and driving tests for a running mjrt, policy review tests, C compile check |
+| [`docs/`](docs) | Architecture, porting notes, security, QNX evidence map, test results, the codelab |
 
 ## Credits
 

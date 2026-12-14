@@ -20,6 +20,8 @@ test (section 7) and driving (section 8) on December 12 and 13. Raw outputs:
 | MuJoCo's own unit tests on QNX | QNX 8.0, QEMU x86_64 | `qnxtests.sh` | ✅ 66/66 binaries, 3,335/3,335 tests |
 | mjrt on QNX: push, kill, hang, NaN, crash, escape | QNX 8.0, QEMU x86_64 | `scripts/demo.sh` | ✅ (escape: see 5.4) |
 | The Playground's Lua controller: examples, broken code, sandbox limits | Linux; QNX 8.0, QEMU x86_64 | `pytest tests/test_playground.py`; `deploy-qemu.sh --loopback` | ✅ 19/19 on QNX; 17/17 on Linux (before the two newest examples) |
+| Robots and courses from the block canvas | Linux; QNX 8.0, QEMU x86_64 | `pytest tests/test_blocks.py`; `deploy-qemu.sh --loopback` | ✅ 16/16 on both (smaller samples on QNX, see 6.3) |
+| The block canvas's own rules: snapping, refusals, messages, saving | Linux, Windows (Node.js 22 and 24) | `npm test` in `web/` | ✅ 15/15 |
 | The Playground on QNX: uploads, model swaps, errors, faults, upload rules | QNX 8.0, QEMU x86_64, plain and `--secpol=secure` | `scripts/demo.sh`, the viewer, `curl` | ✅ (see 6) |
 | The stress test on QNX: weight, wind, ice, heat, a dead motor | QNX 8.0, QEMU x86_64, plain and `--secpol=secure` | `pytest tests/test_stress.py`; `scripts/demo.sh` | ✅ 23/23 (see 7) |
 | Driving the quadruped on QNX: walk, turn, jump, poses, ramp and bumps | QNX 8.0, QEMU x86_64 | `pytest tests/test_drive.py` | ✅ 38/38 (see 8) |
@@ -102,7 +104,7 @@ on, and recorded the results in [`models/cartpole_policy.json`](../models/cartpo
 
 ## 4. Build checks without QNX
 
-- **The QNX APIs.** [`tests/compile_check.sh`](../tests/compile_check.sh) compiles all eleven C
+- **The QNX APIs.** [`tests/compile_check.sh`](../tests/compile_check.sh) compiles all 13 C
   files of mjrt, the controllers (with `ctl_lua.c` against Lua 5.4.7's headers) and mjweb with
   GCC 12.2 (`-Wall -Wextra -Wshadow`). It
   compiles against declarations of the QNX APIs, written from the QNX 8.0 documentation
@@ -250,6 +252,52 @@ On Linux (MuJoCo 4.1.0 as in CI, Lua 5.4.7) and on QNX: `deploy-qemu.sh --loopba
 
 The QNX run found one gap, now closed: mjrt accepted any timestep of at least 1 ms, so a typo
 (`5.002`) would have made a playground loop that ticks every 5 s. It now takes 1 to 20 ms.
+
+### 6.3 Blocks: `pytest tests/test_blocks.py`, and `npm test` in `web/`
+
+The block canvas writes a model and a Lua controller. These tests run what it writes with the real
+`ctl_lua` in the loopback harness, and drive it as the viewer's Drive panel does.
+
+| Test | Passes when | Result |
+|---|---|---|
+| `test_rover_drives_turns_and_stops` | 0.8 m back in a straight line, a turn to the left on the spot, back again in the new direction, then still | ✅ |
+| `test_starter_crosses_its_course_and_stops_the_clock` (3 cases) | The rover (at both speeds) and the six-legged walker go over the ramp and through the gate, upright, and the time they report is right within 0.15 s | ✅ 3/3 |
+| `test_clock_stops_only_once` | Through the gate, back, and through it again: one time reported | ✅ |
+| `test_walker_stands_up_walks_turns_and_sidesteps` | From lying down: each moves it the right way, level throughout | ✅ |
+| `test_three_wheeler_turns_on_the_spot` | It turns by more than 100° and stays within 20 cm | ✅ |
+| `test_three_wheeler_finds_the_way_out_of_its_maze` (2 cases) | Straight on, left, and out through the gate, at both speeds | ✅ 2/2 |
+| `test_hinge_swings_as_set` | The walker's tail follows its set motion within 15% for 6 s | ✅ |
+| `test_only_code_that_says_so_can_be_driven` | Code without `drives = true` can't be driven, as before; code with it gets every command in `s.drive` | ✅ |
+| `test_starter_files_load_within_the_limits`, `test_starter_files_are_what_the_canvas_makes` | [`models/blocks/`](../models/blocks) loads, fits the protocol, and is exactly what the canvas writes today | ✅ 2/2 |
+| `test_robots_climb_what_the_canvas_says` | 22 kinds of robot, each in front of the steepest ramp and the highest step, bump and tiles that the canvas promises, at both speeds: over it, upright | ✅ 176/176 on Linux; a sample of 16 on QNX |
+| `test_random_designs_run_and_stay_up` | 200 random robots that the canvas accepts, two thirds of them moved, resized or turned after they were put together: they load, fit the protocol and drive on a flat floor. Those without a warning stay upright | ✅ 200/200 on Linux; a sample of 15 on QNX |
+| `test_random_courses_load_and_run` | 60 random robots with random courses: the code keeps running and nothing blows up | ✅ 60/60 on Linux; a sample of 6 on QNX |
+
+On QNX: `deploy-qemu.sh --loopback`, December 13, **56 passed** (21 of section 1, the 19 of 6.1 and
+these 16), on a smaller VM with 2 CPUs and 2 GB.
+
+`npm test` checks the canvas's own rules without a browser (15 tests): where blocks snap, that parts
+stay in touch with their neighbors (150 random robots, up to 40 changes to each), each reason for
+refusing a place, each message that stops or warns about a design, and that a design survives being
+saved and read back, however broken the file is.
+
+Arms on hinges can tip a robot over, so the canvas works out how far their weight gets and whether
+they reach the floor. Besides the tests above, that rule got one larger check, whose script is not in
+this repository. It made difficult robots, with heavy parts on one to three hinges. Of the ones that
+the canvas has no warning for, 6,000 on wheels and 400 with legs drove and turned for 18 s in
+simulation, and none fell over. Whether an arm goes into the floor was compared with MuJoCo's own
+geometry on 3,600 robots, and the two agreed on all.
+
+In the viewer, with the mouse, on QNX:
+
+| Check | Result |
+|---|---|
+| From an empty canvas: a rover and a course, Run on QNX, drive it to the gate | ✅ `Finished in 6.4 s` in the event log and in the viewer |
+| The six-legged walker over its ramp, then a turn and a sidestep | ✅ upright |
+| The three-wheeler out of its maze | ✅ `Finished in 9.2 s` |
+| Places that don't fit, and designs that can't work | ✅ the reason is shown, and Run on QNX is off |
+| Undo, redo, drag, copy, turn, resize; switch tabs and come back; reload the page | ✅ the design is still there |
+| Code of your own in the editor | ✅ the canvas asks before it replaces it |
 
 ## 7. The stress test
 

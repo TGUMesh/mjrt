@@ -127,9 +127,3 @@ image", which need an image built with a security policy; the results are in
 | `kill` | [`mjrt/physics.c`](../mjrt/physics.c#L200) `tick()`<br>[`mjrt/resmgr.c`](../mjrt/resmgr.c#L356) `do_command()` |
 
 <!-- END GENERATED -->
-
-## In the video
-
-| Time | What is shown |
-|---|---|
-| _filled in after recording_ | |

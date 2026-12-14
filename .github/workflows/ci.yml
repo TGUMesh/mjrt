@@ -87,8 +87,14 @@ jobs:
           cache: pip
           cache-dependency-path: host/requirements.txt
       - run: pip install -r host/requirements.txt
+      - name: Node.js (tests/test_blocks.py makes robots and courses with web/tools/blocks.ts)
+        uses: actions/setup-node@v5
+        with:
+          node-version: "22"
       - name: Loopback tests
-        run: LOOPBACK_BIN=build-loopback LD_LIBRARY_PATH="$HOME/mujoco-install/lib" pytest -q tests/test_loopback.py tests/test_playground.py
+        run: >-
+          LOOPBACK_BIN=build-loopback LD_LIBRARY_PATH="$HOME/mujoco-install/lib"
+          pytest -q tests/test_loopback.py tests/test_playground.py tests/test_blocks.py
 
   viewer:
     name: Viewer (TypeScript check and build)
@@ -105,3 +111,5 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci
       - run: npm run build
+      - name: Blocks (the canvas's rules, and models/blocks/ is what it makes)
+        run: npm test

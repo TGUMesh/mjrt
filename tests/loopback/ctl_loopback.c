@@ -18,11 +18,13 @@
  *                     on: a speed, or jump, sit, lie, stand, wave (optional)
  *   LOOPBACK_TERRAIN  "body x y": put this mocap body there, on the floor (optional)
  *   LOOPBACK_TRACE    CSV file: time and qpos after every tick (optional)
+ *   LOOPBACK_SAMPLE   seconds: print time and qpos (CSV) this often, before the final line (optional)
  *   LOOPBACK_COPY     "t src dst": at simulated time t, replace file dst with a copy of
  *                     src (tests ctl_lua's reloading of its code; optional)
  *
  * ctl_hold() (the controller asks for the safe action) applies zero commands and is
- * counted in the final line's "holds"; the controller's notes go to stderr.
+ * counted in the final line's "holds"; "drives" is whether the controller says that it can
+ * be driven; the controller's notes go to stderr.
  * When the time is up it prints one JSON line with the final state and exits 0.
  * A command with the wrong size or a NaN/Inf entry exits 2 at once.
  */
@@ -47,7 +49,9 @@ static struct {
 static struct { double t, v[3]; uint32_t action; } drives[32];
 static int      ndrives, next_drive;
 static double   drive[3];
+static int      drivable;                /* what the controller said last (c->drives) */
 static FILE    *trace;
+static double   sample, next_sample;     /* LOOPBACK_SAMPLE */
 static struct { double t; char src[512], dst[512]; int done; } copy = {0.0, "", "", 1};
 static uint64_t holds;
 static uint64_t ticks;
@@ -113,16 +117,24 @@ static int parse_drives(const char *s)
     return *s ? -1 : 0;
 }
 
+static void write_row(FILE *f, int digits)
+{
+    fprintf(f, "%.9g", sim_d->time);
+    for (int i = 0; i < sim_m->nq; i++) {
+        fprintf(f, ",%.*g", digits, sim_d->qpos[i]);
+    }
+    fputc('\n', f);
+}
+
 static void write_trace(void)
 {
-    if (!trace) {
-        return;
+    if (trace) {
+        write_row(trace, 17);
     }
-    fprintf(trace, "%.9g", sim_d->time);
-    for (int i = 0; i < sim_m->nq; i++) {
-        fprintf(trace, ",%.17g", sim_d->qpos[i]);
+    if (sample > 0.0 && sim_d->time >= next_sample - 1e-9) {
+        write_row(stdout, 7);
+        next_sample += sample;
     }
-    fputc('\n', trace);
 }
 
 static void finish(void)
@@ -130,8 +142,8 @@ static void finish(void)
     if (trace) {
         fclose(trace);
     }
-    printf("{\"time\": %.6f, \"ticks\": %llu, \"holds\": %llu, \"compute_us_avg\": %.3f, \"compute_us_max\": %.3f, \"qpos\": [",
-           sim_d->time, (unsigned long long)ticks, (unsigned long long)holds,
+    printf("{\"time\": %.6f, \"ticks\": %llu, \"holds\": %llu, \"drives\": %s, \"compute_us_avg\": %.3f, \"compute_us_max\": %.3f, \"qpos\": [",
+           sim_d->time, (unsigned long long)ticks, (unsigned long long)holds, drivable ? "true" : "false",
            ticks ? us_sum / (double)ticks : 0.0, us_max);
     for (int i = 0; i < sim_m->nq; i++) {
         printf("%s%.17g", i ? ", " : "", sim_d->qpos[i]);
@@ -218,6 +230,10 @@ int ctl_open(mjrt_client_t *c, const char *scene)
         }
         copy.done = 0;
     }
+    const char *sp = getenv("LOOPBACK_SAMPLE");
+    if (sp && *sp) {
+        sample = atof(sp);
+    }
     const char *tp = getenv("LOOPBACK_TRACE");
     if (tp && *tp && !(trace = fopen(tp, "w"))) {
         fprintf(stderr, "loopback: cannot write %s\n", tp);
@@ -292,6 +308,7 @@ int ctl_step(mjrt_client_t *c, const double *ctrl, int nu)
         }
         sim_d->ctrl[i] = ctrl[i];
     }
+    drivable = c->drives;
     advance(c);
     return 0;
 }
