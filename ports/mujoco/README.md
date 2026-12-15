@@ -133,12 +133,13 @@ chmod +x qnxtests.sh
 
 `qnxtests.sh` runs every `*_test` binary from MuJoCo's `test/` directory (the working
 directory MuJoCo's CMake uses), writes a log and a googletest XML report per binary to
-`results/`, and prints the number of passed and failed test binaries and test cases.
+`results/`, and prints the number of passed and failed test binaries and test cases. A program
+that exits 0 without running a single test counts as failed.
 MuJoCo's benchmark and performance targets (`*_benchmark_test`, `*_performance_test`) are
 skipped. `package_uri_test` runs with `MUJOCO_PLUGIN_DIR=lib/package_uri`, as MuJoCo's CMake
 runs it.
 
 Two tests allocate more than 2 GB on purpose, and QNX commits memory when it is allocated, so
 give the target at least 4 GB (for QEMU, `mkqnximage --ram=6G`). On QNX 8.0 x86_64 in QEMU,
-all 66 test programs pass: 3,335 tests passed, 0 failed, and 2 skipped by MuJoCo's own platform
+all 66 test programs pass: 4,779 tests passed, 0 failed, and 2 skipped by MuJoCo's own platform
 checks (page-protection access tracking, and the `de_DE.UTF-8` locale).

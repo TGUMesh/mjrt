@@ -17,7 +17,7 @@ test (section 7) and driving (section 8) on December 12 and 13. Raw outputs:
 |---|---|---|---|
 | Controllers against the Python reference | Linux, GCC 12 (CI) | `pytest tests/test_loopback.py` | ✅ 11/11 (before the ten driving tests) |
 | The same, with the C side running on QNX | QNX 8.0, QEMU x86_64 | `scripts/deploy-qemu.sh --loopback` | ✅ 21/21 |
-| MuJoCo's own unit tests on QNX | QNX 8.0, QEMU x86_64 | `qnxtests.sh` | ✅ 66/66 binaries, 3,335/3,335 tests |
+| MuJoCo's own unit tests on QNX | QNX 8.0, QEMU x86_64 | `qnxtests.sh` | ✅ 66/66 binaries; 4,779 tests passed, 0 failed, 2 skipped |
 | mjrt on QNX: push, kill, hang, NaN, crash, escape | QNX 8.0, QEMU x86_64 | `scripts/demo.sh` | ✅ (escape: see 5.4) |
 | The Playground's Lua controller: examples, broken code, sandbox limits | Linux; QNX 8.0, QEMU x86_64 | `pytest tests/test_playground.py`; `deploy-qemu.sh --loopback` | ✅ 19/19 on QNX; 17/17 on Linux (before the two newest examples) |
 | Robots and courses from the block canvas | Linux; QNX 8.0, QEMU x86_64 | `pytest tests/test_blocks.py`; `deploy-qemu.sh --loopback` | ✅ 16/16 on both (smaller samples on QNX, see 6.3) |
@@ -147,7 +147,15 @@ googletest's POSIX regex in `libregex`.
 
 | Test binaries | Tests | Passed | Failed | Skipped |
 |---|---|---|---|---|
-| 66 | 3,337 | 3,335 | 0 | 2 |
+| 66 | 4,781 | 4,779 | 0 | 2 |
+
+These numbers come from two runs. The full run on December 10 (6 GB VM) passed 3,335 tests in 63
+programs. The other three, `user_api_test`, `user_model_test` and `user_recompile_test`, exited 0
+without running a test: their object files had been left empty when the build machine shut down
+in the middle of compiling them, and the linker accepts an empty object without an error. We found
+this on December 15 by comparing per-program counts with another port's published logs. The three
+programs were rebuilt and run on QNX the same day (2 GB VM), and all 1,444 of their tests passed
+(186, 129 and 1,129). `qnxtests.sh` now counts a program that runs no tests as failed.
 
 The two skips are MuJoCo's own platform checks, not failures: `SetConstTest.AccessMatchesTable`
 runs only on Linux x86-64 and macOS ("accesses are tracked with page protection"), and

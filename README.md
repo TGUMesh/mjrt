@@ -29,7 +29,7 @@ controller can link it on the robot itself. The quadruped controller here does e
 | **Target** | QEMU x86_64 (made with `mkqnximage`), on Windows 11 through WSL 2. The port and mjrt also build for aarch64le (built, not run on a target) |
 | **Toolchain** | `qcc`/`q++` (GCC 12) with libc++, CMake, the qnx-ports `build-files` structure |
 | **Upstream** | [google-deepmind/mujoco](https://github.com/google-deepmind/mujoco) 4.1.0, Apache-2.0, fetched by URL |
-| **Port** | [`ports/mujoco/`](ports/mujoco), in the layout of [qnx-ports/build-files](https://github.com/qnx-ports/build-files) |
+| **Port** | [`ports/mujoco/`](ports/mujoco), in the layout of [qnx-ports/build-files](https://github.com/qnx-ports/build-files); offered upstream in [qnx-ports/build-files#389](https://github.com/qnx-ports/build-files/pull/389) |
 | **License** | [Apache-2.0](LICENSE) |
 
 ## What it does

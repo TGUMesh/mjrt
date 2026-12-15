@@ -3,8 +3,8 @@
 This is what it took to build [MuJoCo](https://github.com/google-deepmind/mujoco) 4.1.0, Google
 DeepMind's physics engine, for QNX SDP 8.0, and why each choice was made. The port itself lives in
 [`ports/mujoco/`](../ports/mujoco) in the format of
-[qnx-ports/build-files](https://github.com/qnx-ports/build-files), so it can be contributed there
-as `ports/mujoco/`.
+[qnx-ports/build-files](https://github.com/qnx-ports/build-files), and it is offered there as
+`ports/mujoco/` in [qnx-ports/build-files#389](https://github.com/qnx-ports/build-files/pull/389).
 
 **Status legend:** ✅ verified (where and how is stated), ⏳ not done yet. Full results:
 [`TEST_RESULTS.md`](TEST_RESULTS.md).
@@ -19,7 +19,7 @@ as `ports/mujoco/`.
 | Dependency fixes | Two CMake hooks, no source changes: miniz as GNU C90, googletest linked with `libregex` | ✅ SDP 8.0 |
 | Build options | AVX off, LTO off, tests on demand, no GUI | ✅ SDP 8.0 and Linux GCC 12.2 |
 | Floating-point text | `libmuslflt` linked whole-archive | ✅ found and linked by the SDP 8.0 build |
-| Unit tests | MuJoCo's googletest suite on the QNX target, `qnxtests.sh` | ✅ 66/66 test programs, 3,335 tests passed, 0 failed, 2 skipped by MuJoCo's own platform checks |
+| Unit tests | MuJoCo's googletest suite on the QNX target, `qnxtests.sh` | ✅ 66/66 test programs, 4,779 tests passed, 0 failed, 2 skipped by MuJoCo's own platform checks |
 | Benchmarks | `*_benchmark_test` and `*_performance_test` not run and not published | ✅ by design |
 
 ## Build configuration, option by option
@@ -177,7 +177,7 @@ The same file builds it on Linux for the loopback tests.
 | Patches apply, 0001 compiles, and the port's patch rule works | Linux, GCC 12.2, GNU make | ✅ |
 | All project C code compiles (`-Wall -Wextra`, no warnings) | Linux GCC 12.2 against stand-in QNX headers | ✅ syntax and types only |
 | MuJoCo, mjrt, controllers and mjweb build with SDP 8.0 (x86_64) | WSL Ubuntu 24.04 | ✅ |
-| MuJoCo's unit tests on QNX | QNX 8.0, QEMU x86_64, 6 GB | ✅ 66/66 programs; 3,335 passed, 0 failed, 2 skipped |
+| MuJoCo's unit tests on QNX | QNX 8.0, QEMU x86_64, 6 GB | ✅ 66/66 programs; 4,779 passed, 0 failed, 2 skipped |
 | aarch64le build: MuJoCo, its 83 test programs, mjrt, controllers, mjweb | SDP 8.0, `build-all.sh --arch aarch64le --tests` | ✅ builds (`ELF 64-bit LSB pie executable, ARM aarch64 … ldqnx-64.so.2`); ⏳ not run: no aarch64 QNX target here |
 
 ## Sources
