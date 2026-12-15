@@ -429,7 +429,6 @@ async function select(name: string, force = false) {
   const isPlay = name === PLAY_SCENE;
   document.body.classList.toggle('play', isPlay);
   $('play-card').hidden = !isPlay;
-  $('btn-blocks').hidden = !isPlay;
   if (!isPlay) blocks.close();
   if (isPlay) void play.open();
 

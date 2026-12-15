@@ -7,11 +7,12 @@ platforms: QEMU, Windows (WSL)
 published: 2026-12-15
 status: published
 authors: TGUMesh
-feedback_link: https://github.com/qnx/codelabs/issues
+feedback_link: https://github.com/TGUMesh/mjrt/issues
 
 <!--
 Written in the format of https://github.com/qnx/codelabs. To publish it there, copy this file and
-the PNG files next to it to markdown/mujoco-realtime-qnx/.
+the PNG files next to it to markdown/mujoco-realtime-qnx/, and set feedback_link to
+https://github.com/qnx/codelabs/issues.
 -->
 
 # Run MuJoCo Robot Physics in Real Time on QNX 8.0

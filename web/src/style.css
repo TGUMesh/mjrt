@@ -500,7 +500,6 @@ body.play .term-card { display: none; }
 /* Build with blocks (blocks/): covers the stage, and the stage covers the page */
 body.building .layout { grid-template: minmax(0, 1fr) / minmax(0, 1fr); grid-template-areas: "stage"; }
 body.building .strip, body.building .side { display: none; }
-#btn-blocks { margin-top: 10px; padding: 8px 14px; pointer-events: auto; }
 .drive.moves-only .drive-acts { display: none; }
 .drive.rolls [data-way="left"], .drive.rolls [data-way="right"] { visibility: hidden; }
 .blocks {

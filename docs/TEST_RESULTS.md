@@ -159,7 +159,7 @@ Every failure had a cause outside the port, and each was fixed or explained befo
 
 | Failure on the first run | Cause | Now |
 |---|---|---|
-| `EngineIoTest.LargeMemory`, `XMLReaderTest.LargeTextureAddressTest` | They allocate 2.4 GB and over 2 GB on purpose. QNX commits memory when it is allocated (Linux does it when pages are touched), and the VM had 2 GB | Pass with `--ram=6G` |
+| `EngineIoTest.LargeMemory`, `XMLReaderTest.LargeTextureAddressTest` | They allocate 2.4 GB and over 2 GB on purpose. QNX commits memory when it is allocated, and the VM had 2 GB | Pass with `--ram=6G` |
 | `xml_write_read_test` (out of memory, then `bad_alloc`) | Loads 371 models in one process, on the same 2 GB VM, with mjrt running | Passes with `--ram=6G` |
 | `package_uri_test`, 11 tests | The `package://` plugin was not deployed; upstream runs this test with `MUJOCO_PLUGIN_DIR` set to the plugin's directory | `build-all.sh` deploys it and `qnxtests.sh` sets the variable for this test, as upstream's CMake does |
 | `thread_performance_test` | A performance program (google-benchmark), so it rejected the gtest flag | Not run: `qnxtests.sh` skips `*_performance_test` as well as `*_benchmark_test` |
@@ -193,7 +193,7 @@ QNX are bit-identical.
 | The whole demo under the security policy | `scripts/demo.sh` on the `--secpol=secure` image | ✅ every fault recovered; each restarted controller logs `security policy: now in run type, no network, no private services` |
 | Stop and redeploy under the security policy | `mjrt-stop.sh`, `deploy-qemu.sh --secpol` | ✅ no mjrt process left after the stop; redeploy and restart work. With the first recording, which never saw a stop, they did not: `kill(…, 9) : Operation not permitted`, and mjweb kept running |
 | Isolation by user ID | `pidin -F "%a %U %N"` | ✅ mjrt uid 0, controllers uid 1001 (`user1`), mjweb uid 1000 (`qnxuser`) |
-| Our loop's statistics | `cat /dev/mujoco/quadruped/stats` | ✅ ticks, overruns, missed and rejected commands, watchdog kills and a jitter histogram; in this VM, with KVM on a Windows laptop, the period jitter has a long tail (`build/demo-qnx-x86_64.txt`) |
+| Our loop's statistics | `cat /dev/mujoco/quadruped/stats` | ✅ ticks, overruns, missed and rejected commands, watchdog kills and a jitter histogram (`build/demo-qnx-x86_64.txt`). These are mjrt's own statistics from inside a VM, not a measure of QNX |
 | `/dev/mujoco` from the shell | `ls`, `cat`, `echo` | ✅ `ls /dev/mujoco/quadruped` lists 13 files, `push/` the 13 bodies |
 | Tracelogger capture of our loop | `mjrt-trace.sh 2` | ✅ on CPU 1, each tick: `TICK_BEGIN` (10), `STEP_DONE` (11), `REPLY` (12), `TICK_END` (13), then the controller's `CTL_BEGIN` (20), `CTL_END` (21) and `CMD_RECV` (14) |
 | The viewer is served by QNX | `http://localhost:8080` through `deploy-qemu.sh --tunnel` | ✅ |
